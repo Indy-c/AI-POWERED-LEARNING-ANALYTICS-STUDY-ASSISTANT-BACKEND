@@ -3,10 +3,15 @@ import json
 
 from app.core.config import settings
 
+
+class GeminiNotConfigured(ValueError):
+    pass
+
+
 # Create a Gemini API client
 def get_gemini_client() -> genai.Client:
     if not settings.gemini_api_key:
-        raise ValueError("Gemini API key is not configured")
+        raise GeminiNotConfigured("Gemini API key is not configured")
     
     return genai.Client(api_key=settings.gemini_api_key)
 
@@ -20,6 +25,24 @@ def parse_gemini_json(response_text: str):
         cleaned_text = cleaned_text.removeprefix("```").removesuffix("```").strip()
 
     return json.loads(cleaned_text)
+
+
+def _select_study_context(document_text: str) -> str:
+    max_chars = 12_000
+    if len(document_text) <= max_chars:
+        return document_text
+
+    separator = "\n\n[...]\n\n"
+    excerpt_size = (max_chars - 2 * len(separator)) // 3
+    middle_start = (len(document_text) - excerpt_size) // 2
+    return separator.join(
+        (
+            document_text[:excerpt_size],
+            document_text[middle_start : middle_start + excerpt_size],
+            document_text[-excerpt_size:],
+        )
+    )
+
 
 # Generate a study summary using Gemini
 def generate_gemini_summary(document_text: str) -> str:
@@ -36,13 +59,15 @@ Focus on:
 - exam revision points
 
 Study material:
-{document_text[:12000]}
+{_select_study_context(document_text)}
 """
     response = client.models.generate_content(
         model=settings.gemini_model, 
         contents=prompt,
     )
-    return response.text or "No summary was generated."
+    if not (response.text or "").strip():
+        raise ValueError("Gemini returned an empty summary")
+    return response.text
 
 # Create a simple temporary summary from extracted document text
 def generate_basic_summary(document_text: str) -> str:
@@ -124,7 +149,7 @@ Return only valid JSON in this exact format:
 ]
 
 Study material:
-{document_text[:12000]}
+{_select_study_context(document_text)}
 """
         response = client.models.generate_content(
             model=settings.gemini_model,
