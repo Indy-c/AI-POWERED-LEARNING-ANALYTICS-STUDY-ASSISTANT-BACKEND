@@ -25,9 +25,33 @@ app = FastAPI(title = settings.app_name, description = "API for AI Learning Assi
 logger = logging.getLogger(__name__)
 
 
+def _gemini_bad_request_hint(message: object) -> str:
+    # Provider messages can contain request data; log only a known diagnostic label.
+    message = message.casefold() if isinstance(message, str) else ""
+    hints = (
+        ("response_schema", ("response schema", "response_schema", "response_json_schema", "schema in generationconfig")),
+        ("api_key", ("api key", "api_key")),
+        ("location", ("user location", "location is not supported", "not available in your country")),
+        ("billing", ("billing", "free tier")),
+        ("input_size", ("input token", "context length", "payload size")),
+        ("generation_config", ("generation_config", "generationconfig")),
+    )
+    return next((label for label, markers in hints if any(marker in message for marker in markers)), "unclassified")
+
+
 @app.exception_handler(APIError)
-async def handle_generation_error(_request: Request, exc: APIError) -> JSONResponse:
-    logger.warning("Gemini request failed with status %s", exc.code)
+async def handle_generation_error(request: Request, exc: APIError) -> JSONResponse:
+    if exc.code == 400:
+        status = exc.status if exc.status in ("INVALID_ARGUMENT", "FAILED_PRECONDITION", "OUT_OF_RANGE") else "unknown"
+        logger.warning(
+            "Gemini request failed with status 400: operation=%s model=%r provider_status=%s reason=%s",
+            getattr(request.scope.get("route"), "name", "unknown"),
+            settings.gemini_model,
+            status,
+            _gemini_bad_request_hint(exc.message),
+        )
+    else:
+        logger.warning("Gemini request failed with status %s", exc.code)
     if exc.code == 429:
         return JSONResponse(status_code=429, content={"detail": "You've reached the generation limit. Try again later."})
     return JSONResponse(status_code=502, content={"detail": "Generation is temporarily unavailable. Please try again."})
