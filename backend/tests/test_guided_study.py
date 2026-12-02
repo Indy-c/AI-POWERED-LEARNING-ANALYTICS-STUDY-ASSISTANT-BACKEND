@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import fitz
 import pytest
+from google.genai.errors import ClientError
 
 from .test_study_workflow import upload_pdf, workspace  # noqa: F401
 from .test_study_pdf_index import _pdf
@@ -145,6 +146,38 @@ def test_rejects_invented_source_and_preserves_outline(workspace, gemini, monkey
     assert client.post(f"/study/parts/{part_id}/lesson").status_code == 502
     assert client.get(f"/study/parts/{part_id}").json()["lesson"] is None
     assert len(client.get(path).json()["sections"]) == len(outline["sections"])
+
+
+@pytest.mark.parametrize(("provider_message", "reason"), [
+    ("The response schema is too complex.", "response_schema"),
+    ("API key not valid.", "api_key"),
+    ("User location is not supported for the API use.", "location"),
+    ("Request contains an invalid argument.", "unclassified"),
+])
+def test_practice_provider_400_logs_safe_diagnostics(workspace, gemini, monkeypatch, caplog, provider_message, reason):
+    client, _ = workspace
+    _, _, _, part_id = prepare(client)
+    path = f"/study/parts/{part_id}"
+    lesson_response = client.post(f"{path}/lesson")
+    assert lesson_response.status_code == 200
+
+    def reject_practice(**_):
+        raise ClientError(400, {
+            "error": {"status": "INVALID_ARGUMENT", "message": f"{provider_message} Private upstream detail."},
+        })
+
+    model = SimpleNamespace(generate_content=reject_practice)
+    monkeypatch.setattr("app.domains.study.generation.get_gemini_client", lambda: SimpleNamespace(models=model))
+    response = client.post(f"{path}/practice", json={"retry": False})
+
+    assert response.status_code == 502
+    assert response.json() == {"detail": "Generation is temporarily unavailable. Please try again."}
+    assert "provider_status=INVALID_ARGUMENT" in caplog.text
+    assert "operation=prepare_practice" in caplog.text
+    assert f"reason={reason}" in caplog.text
+    assert "Private upstream detail" not in caplog.text
+    assert client.get(path).json()["lesson"] == lesson_response.json()["lesson"]
+    assert client.get(path).json()["quiz"] is None
 
 
 def test_oversized_part_is_split_without_skipping_text(monkeypatch):
