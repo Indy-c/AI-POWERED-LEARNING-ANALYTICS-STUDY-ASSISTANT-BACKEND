@@ -3,7 +3,8 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.rate_limit import limiter
-from app.domains.users.schemas import UserCreate, UserRead
+from app.core.security import verify_password
+from app.domains.users.schemas import AccountDeletionRequest, UserCreate, UserRead
 from app.domains.users.service import get_user_by_email, create_user, delete_current_user_account
 from app.domains.auth.dependencies import get_current_user
 from app.domains.users.model import User
@@ -30,11 +31,27 @@ def read_current_user(current_user: User = Depends(get_current_user)):
     return current_user
 
 # Delete the current user's account and all owned data
-@router.delete("/me")
+@router.post("/me/delete")
+@limiter.limit("5/minute")
 def delete_my_account(
+    request: Request,
+    confirmation: AccountDeletionRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    password = confirmation.password.get_secret_value()
+    try:
+        # bcrypt accepts passwords of at most 72 UTF-8 bytes.
+        verified = 0 < len(password.encode("utf-8")) <= 72 and verify_password(
+            password, current_user.hashed_password,
+        )
+    except ValueError:
+        verified = False
+    if not verified:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "incorrect_password", "message": "That password is incorrect."},
+        )
     delete_current_user_account(db, current_user)
     
     return {"detail": "User account deleted successfully"}

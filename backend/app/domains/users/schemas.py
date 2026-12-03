@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, SecretStr
 from datetime import datetime
 
 # Data needed to create a new user
@@ -6,6 +6,10 @@ class UserCreate(BaseModel):
     email: EmailStr
     full_name: str
     password: str
+
+
+class AccountDeletionRequest(BaseModel):
+    password: SecretStr
 
 # Data returned when fetching user details
 class UserRead(BaseModel):
