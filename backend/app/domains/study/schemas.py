@@ -9,11 +9,12 @@ QuizKind = Literal["initial", "retry"]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 BriefText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=650)]
 LessonText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+MAX_SOURCE_QUOTE_LENGTH = 360
 
 
 class SourceRef(BaseModel):
     page: int = Field(ge=1)
-    quote: Annotated[str, StringConstraints(strip_whitespace=True, min_length=8, max_length=360)]
+    quote: Annotated[str, StringConstraints(strip_whitespace=True, min_length=8, max_length=MAX_SOURCE_QUOTE_LENGTH)]
 
 
 class Objective(BaseModel):
@@ -41,7 +42,7 @@ class QuestionDraft(BaseModel):
     choices: list[BriefText] = Field(min_length=4, max_length=4)
     correct_choice_index: int = Field(ge=0, le=3)
     explanation: BriefText
-    source: SourceRef
+    source_id: int = Field(ge=1)
 
 
 class QuizDraft(BaseModel):
@@ -149,6 +150,7 @@ class NextAction(BaseModel):
 class DocumentProgress(BaseModel):
     id: int
     title: str
+    created_at: datetime
     not_started: int = 0
     in_progress: int = 0
     needs_review: int = 0
@@ -169,6 +171,13 @@ class ScorePoint(BaseModel):
 
 class RecentAttempt(ScorePoint):
     kind: QuizKind
+    section_id: int
+    part_id: int
+
+
+class StudyAttemptPage(BaseModel):
+    items: list[RecentAttempt]
+    next_cursor: int | None
 
 
 class DailyAttempts(BaseModel):
@@ -177,9 +186,25 @@ class DailyAttempts(BaseModel):
     retry: int = 0
 
 
+class ReviewProgress(BaseModel):
+    resolved: int = 0
+    needs_review: int = 0
+
+
+class ReviewTarget(BaseModel):
+    document_id: int
+    document_title: str
+    section_id: int
+    section_title: str
+    part_id: int
+    missed_concepts: int
+
+
 class StudyAnalytics(BaseModel):
     next_action: NextAction | None
     documents: list[DocumentProgress]
+    review_progress: ReviewProgress
+    review_targets: list[ReviewTarget]
     scores: list[ScorePoint]
     daily_attempts: list[DailyAttempts]
     recent_attempts: list[RecentAttempt]

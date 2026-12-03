@@ -2,19 +2,20 @@ import json
 import logging
 import re
 from time import monotonic
-from typing import TypedDict
+from typing import TypedDict, TypeVar
 
-from google.genai.types import GenerateContentConfig
+from google.genai.types import GenerateContentConfig, HttpOptions, HttpRetryOptions
 from pydantic import BaseModel, ValidationError
 
 from app.core.config import settings
 from app.domains.ai_generation.service import get_gemini_client
-from app.domains.study.schemas import LessonDraft, QuizDraft, SourceRef
+from app.domains.study.schemas import LessonDraft, MAX_SOURCE_QUOTE_LENGTH, QuizDraft, SourceRef
 
 
 logger = logging.getLogger(__name__)
 SOURCE_TOKEN_BUDGET = 8_000
 MAX_PARTS = 32
+DraftT = TypeVar("DraftT", bound=BaseModel)
 
 
 class SourcePage(TypedDict):
@@ -83,7 +84,7 @@ _SYSTEM_INSTRUCTION = (
 )
 
 
-def _generate(prompt: str, schema: type[BaseModel]) -> BaseModel:
+def _generate(prompt: str, schema: type[DraftT]) -> DraftT:
     started = monotonic()
     try:
         client = get_gemini_client()
@@ -91,6 +92,12 @@ def _generate(prompt: str, schema: type[BaseModel]) -> BaseModel:
             model=settings.gemini_model,
             contents=prompt,
             config=GenerateContentConfig(
+                http_options=HttpOptions(retry_options=HttpRetryOptions(
+                    attempts=2,
+                    initial_delay=0.5,
+                    max_delay=1.5,
+                    http_status_codes=[503],
+                )),
                 system_instruction=_SYSTEM_INSTRUCTION,
                 response_mime_type="application/json",
                 response_schema=schema,
@@ -148,33 +155,79 @@ def generate_lesson(pages: list[SourcePage]) -> dict:
     }
 
 
-def generate_practice(
-    pages: list[SourcePage], objectives: list[dict], previous_questions: list[str],
+def _practice_sources(pages: list[SourcePage]) -> dict[int, SourceRef]:
+    sources = {}
+    for page in pages:
+        text = _normalized(page["text"])
+        while len(text) > MAX_SOURCE_QUOTE_LENGTH:
+            cut = text.rfind(" ", 150, 301)
+            if cut < 0:
+                cut = 300
+            sources[len(sources) + 1] = SourceRef(page=page["page"], quote=text[:cut])
+            text = text[cut:].lstrip()
+        if len(text) >= 8:
+            sources[len(sources) + 1] = SourceRef(page=page["page"], quote=text)
+    return sources
+
+
+def _verified_questions(
+    draft: QuizDraft, sources: dict[int, SourceRef], objectives: list[dict], previous_questions: list[str],
 ) -> list[dict]:
-    retry_context = (
-        "\nPrevious question wording to avoid (use genuinely different scenarios and examples):\n"
-        + json.dumps(previous_questions[:8], ensure_ascii=False)
-        if previous_questions else ""
-    )
-    draft = _generate(
-        "Write an applied multiple-choice quiz, exactly one question per listed objective. "
-        "Use scenarios that test application, not merely definition recall. Give four distinct "
-        "choices, the zero-based correct choice index, a short explanation, and one exact "
-        "source quotation per question. Keep the provided topic IDs.\n"
-        f"Objectives: {json.dumps(objectives, ensure_ascii=False)}"
-        f"{retry_context}\n\nPDF source:\n{_source_text(pages)}",
-        QuizDraft,
-    )
     if sorted(question.topic_id for question in draft.questions) != sorted(item["id"] for item in objectives):
         raise StudyGenerationError("topic_coverage")
     seen = {_question_key(question) for question in previous_questions}
+    questions = []
     for question in draft.questions:
         key = _question_key(question.question)
         if key in seen or len({_normalized(choice).casefold() for choice in question.choices}) != 4:
             raise StudyGenerationError("repeated_question_or_choice")
         seen.add(key)
-    sources = _verified_sources([question.source for question in draft.questions], pages)
-    return [
-        {**question.model_dump(), "source": source.model_dump()}
-        for question, source in zip(draft.questions, sources, strict=True)
-    ]
+        source = sources.get(question.source_id)
+        if source is None:
+            raise StudyGenerationError("invalid_citation")
+        questions.append({**question.model_dump(exclude={"source_id"}), "source": source.model_dump()})
+    return questions
+
+
+_PRACTICE_CORRECTIONS = {
+    "invalid_citation": "Set source_id to the number of an existing PDF excerpt that supports the explanation.",
+    "invalid_output": "Return only JSON matching the schema, with exactly four choices per question "
+    "and an integer answer index from 0 to 3.",
+    "topic_coverage": "Use every listed objective ID exactly once. Do not include any other IDs.",
+    "repeated_question_or_choice": "Use new question wording and make all four answer choices distinct.",
+}
+
+
+def generate_practice(
+    pages: list[SourcePage], objectives: list[dict], previous_questions: list[str],
+) -> list[dict]:
+    sources = _practice_sources(pages)
+    if not sources:
+        raise StudyGenerationError("invalid_citation")
+    excerpts = "\n\n".join(
+        f"[Excerpt {number}, Page {source.page}]\n{source.quote}" for number, source in sources.items()
+    )
+    retry_context = (
+        "\nPrevious question wording to avoid (use genuinely different scenarios and examples):\n"
+        + json.dumps(previous_questions[:8], ensure_ascii=False)
+        if previous_questions else ""
+    )
+    prompt = (
+        "Write an applied multiple-choice quiz, exactly one question per listed objective. "
+        "Use scenarios that test application, not merely definition recall. Give four distinct "
+        "choices, the zero-based correct choice index, and a short explanation. "
+        "For each question, set source_id to the number of the PDF excerpt that best "
+        "supports its explanation. Use only the listed excerpts. Keep the provided topic IDs.\n"
+        f"Objectives: {json.dumps(objectives, ensure_ascii=False)}"
+        f"{retry_context}\n\nPDF source:\n{excerpts}"
+    )
+    try:
+        draft = _generate(prompt, QuizDraft)
+        return _verified_questions(draft, sources, objectives, previous_questions)
+    except StudyGenerationError as exc:
+        correction = _PRACTICE_CORRECTIONS.get(str(exc))
+        if correction is None:
+            raise
+
+    corrected_draft = _generate(f"The previous output failed verification. {correction}\n\n{prompt}", QuizDraft)
+    return _verified_questions(corrected_draft, sources, objectives, previous_questions)
