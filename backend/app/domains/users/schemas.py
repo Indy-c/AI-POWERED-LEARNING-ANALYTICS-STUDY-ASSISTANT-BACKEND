@@ -23,3 +23,8 @@ class UserRead(BaseModel):
     
     model_config = {"from_attributes": True}
 
+# Data needed to change a user's password
+class PasswordChangeRequest(BaseModel):
+    current_password: SecretStr
+    new_password: SecretStr
+

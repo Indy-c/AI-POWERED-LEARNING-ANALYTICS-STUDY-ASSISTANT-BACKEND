@@ -1,3 +1,4 @@
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -55,3 +56,25 @@ def delete_current_user_account(db: Session, current_user: User) -> None:
 
     db.delete(current_user)
     db.commit()
+
+def update_user_password(
+    db: Session,
+    user_id: int,
+    expected_version: int,
+    new_password: str,
+) -> int | None:
+    next_version = expected_version + 1
+    result = db.execute(
+        update(User)
+        .where(User.id == user_id, User.session_version == expected_version)
+        .values(
+            hashed_password=hash_password(new_password),
+            session_version=next_version,
+        )
+    )
+    if result.rowcount != 1:
+        db.rollback()
+        return None
+
+    db.commit()
+    return next_version
