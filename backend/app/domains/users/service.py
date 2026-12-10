@@ -1,4 +1,4 @@
-from sqlalchemy import update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -13,9 +13,11 @@ from app.domains.documents.service import ensure_owned_document_references
 from app.domains.flashcards.model import Flashcard
 from app.domains.quizzes.model import QuizAttempt
 
-# Find one user by email address to check if the email is already registered.
+# Get a user by email, ignoring case
 def get_user_by_email(db: Session, email: str) -> User | None:
-    return db.query(User).filter(User.email == email).first()
+    return db.scalar(
+        select(User).where(func.lower(User.email) == func.lower(email))
+    )
 
 # Create and save a new user
 def create_user(db: Session, user_data: UserCreate) -> User:

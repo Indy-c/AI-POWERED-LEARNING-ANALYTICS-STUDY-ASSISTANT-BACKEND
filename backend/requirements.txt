@@ -26,10 +26,14 @@ python-multipart
 PyMuPDF
 # For Gemini AI SDK package
 google-genai
-
+# For testing
 pytest
 
 supabase
 
 # Time zone data for study activity buckets
 tzdata
+# For making HTTP requests
+httpx
+# For Google OAuth authentication
+google-auth[requests]
