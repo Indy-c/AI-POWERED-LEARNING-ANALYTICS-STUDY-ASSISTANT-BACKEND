@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.domains.auth.dependencies import get_current_user
 from app.domains.documents.dependencies import get_document_or_404, get_original_pdf, get_study_text
+from app.domains.documents.model import DocumentIdentifier
 from app.domains.documents.pdf_text import PDFExtractionBusy
 from app.domains.documents.schemas import DocumentRead
 from app.domains.documents.service import (
@@ -46,7 +47,7 @@ def list_documents(
 #GET one document owned by current user
 @router.get("/{document_id}", response_model=DocumentRead)
 def read_document(
-    document_id: int, 
+    document_id: DocumentIdentifier,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -58,7 +59,7 @@ def read_document(
     responses={200: {"content": {"application/pdf": {"schema": {"type": "string", "format": "binary"}}}}},
 )
 def read_document_file(
-    document_id: int,
+    document_id: DocumentIdentifier,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Response:
@@ -79,7 +80,7 @@ def read_document_file(
 # Extract text from one uploaded PDF owned by the current user
 @router.get("/{document_id}/text")
 def read_document_text(
-    document_id: int,
+    document_id: DocumentIdentifier,
     db: Session = Depends(get_db), 
     current_user: User = Depends(get_current_user),
 ):
@@ -94,7 +95,7 @@ def read_document_text(
 # Delete one document owned by the current user
 @router.delete("/{document_id}")
 def delete_document(
-    document_id: int,
+    document_id: DocumentIdentifier,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ): 

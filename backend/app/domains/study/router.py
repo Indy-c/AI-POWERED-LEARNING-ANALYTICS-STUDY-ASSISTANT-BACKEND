@@ -6,6 +6,7 @@ from app.core.database import get_db
 from app.core.rate_limit import limiter
 from app.domains.ai_generation.service import GeminiNotConfigured
 from app.domains.auth.dependencies import get_current_user
+from app.domains.documents.model import DocumentIdentifier
 from app.domains.study import service
 from app.domains.study.analytics import read_analytics, read_attempt_history
 from app.domains.study.generation import StudyGenerationError
@@ -38,21 +39,21 @@ generation_limit = limiter.shared_limit("12/hour", scope="guided-study-generatio
 
 
 @router.get("/documents/{document_id}/study", response_model=Outline)
-def get_outline(document_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def get_outline(document_id: DocumentIdentifier, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     return service.read_outline(db, document_id, user.id)
 
 
 @router.post("/documents/{document_id}/study/prepare", response_model=Outline)
 @limiter.limit("20/hour")
 def prepare_outline(
-    request: Request, document_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user),
+    request: Request, document_id: DocumentIdentifier, db: Session = Depends(get_db), user: User = Depends(get_current_user),
 ):
     return service.prepare_outline(db, document_id, user.id)
 
 
 @router.patch("/documents/{document_id}/study/sections", response_model=Outline)
 def edit_outline(
-    document_id: int, edit: OutlineEdit, db: Session = Depends(get_db), user: User = Depends(get_current_user),
+    document_id: DocumentIdentifier, edit: OutlineEdit, db: Session = Depends(get_db), user: User = Depends(get_current_user),
 ):
     return service.edit_outline(db, document_id, user.id, edit)
 

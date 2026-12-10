@@ -1,5 +1,6 @@
 from datetime import datetime
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -141,6 +142,7 @@ class QuizSubmission(BaseModel):
 class NextAction(BaseModel):
     kind: Literal["resume", "review", "start"]
     document_id: int
+    document_public_id: UUID
     document_title: str
     section_id: int
     section_title: str
@@ -149,6 +151,7 @@ class NextAction(BaseModel):
 
 class DocumentProgress(BaseModel):
     id: int
+    public_id: UUID
     title: str
     created_at: datetime
     not_started: int = 0
@@ -160,6 +163,7 @@ class DocumentProgress(BaseModel):
 class ScorePoint(BaseModel):
     id: int
     document_id: int
+    document_public_id: UUID
     document_title: str
     section_title: str
     part_number: int
@@ -193,6 +197,7 @@ class ReviewProgress(BaseModel):
 
 class ReviewTarget(BaseModel):
     document_id: int
+    document_public_id: UUID
     document_title: str
     section_id: int
     section_title: str

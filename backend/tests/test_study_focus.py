@@ -47,6 +47,7 @@ def test_dashboard_focus_ranks_at_most_three_owned_sections_and_picks_a_review_p
         _add_review_sections(db, 1, "Other.pdf", {"Aggregation": [2, 1], "Nulls": [2]})
         _add_review_sections(db, 2, "Private.pdf", {"Private section": [3, 3]})
         db.commit()
+        sql_public_id = str(db.get(Document, sql).public_id)
 
     path = "/analytics/study"
     response = client.get(path)
@@ -57,7 +58,8 @@ def test_dashboard_focus_ranks_at_most_three_owned_sections_and_picks_a_review_p
     ]
     section_id, parts = sections["Joins"]
     assert targets[0] == {
-        "document_id": sql, "document_title": "SQL.pdf", "section_id": section_id,
+        "document_id": sql, "document_public_id": sql_public_id,
+        "document_title": "SQL.pdf", "section_id": section_id,
         "section_title": "Joins", "part_id": parts[1], "missed_concepts": 4,
     }
 

@@ -54,8 +54,9 @@ def gemini(monkeypatch):
     return calls
 
 
-def prepare(client):
-    document_id = upload_pdf(client, study_pdf())["id"]
+def prepare(client, *, public_id=False):
+    document = upload_pdf(client, study_pdf())
+    document_id = document["public_id" if public_id else "id"]
     path = f"/documents/{document_id}/study"
     assert client.get(path).json()["status"] == "not_prepared"
     response = client.post(f"{path}/prepare")
@@ -72,7 +73,7 @@ def prepare(client):
 
 def test_guided_learning_retry_and_dashboard(workspace, gemini):
     client, _ = workspace
-    path, outline, section, part_id = prepare(client)
+    path, outline, section, part_id = prepare(client, public_id=True)
     assert not gemini
     part_path = f"/study/parts/{part_id}"
     stranger = {"X-Test-User": "2"}
@@ -114,6 +115,11 @@ def test_guided_learning_retry_and_dashboard(workspace, gemini):
     assert renamed.json()["sections"][-1]["title"] == "Grouping and filters"
 
     pre_retry = client.get("/analytics/study").json()
+    public_id = path.split("/")[2]
+    assert pre_retry["documents"][0]["public_id"] == public_id
+    assert pre_retry["next_action"]["document_public_id"] == public_id
+    assert pre_retry["review_targets"][0]["document_public_id"] == public_id
+    assert pre_retry["recent_attempts"][0]["document_public_id"] == public_id
     assert pre_retry["next_action"]["kind"] == "review"
     assert pre_retry["next_action"]["section_id"] == section["id"]
     assert pre_retry["review_progress"] == {"resolved": 0, "needs_review": 1}
@@ -366,7 +372,8 @@ def test_dashboard_only_recommends_readable_sections(workspace):
     progress = client.get("/analytics/study").json()
     assert progress["next_action"]["section_id"] == outline["sections"][1]["id"]
     assert progress["documents"] == [{
-        "id": document_id, "title": "notes.pdf", "created_at": document["created_at"].removesuffix("Z") + "Z",
+        "id": document_id, "public_id": document["public_id"], "title": "notes.pdf",
+        "created_at": document["created_at"].removesuffix("Z") + "Z",
         "not_started": 1,
         "in_progress": 0, "needs_review": 0, "practiced": 0,
     }]
