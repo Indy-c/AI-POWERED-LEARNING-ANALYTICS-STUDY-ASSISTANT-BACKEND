@@ -23,6 +23,7 @@ from app.domains.ai_generation.service import (
 )
 from app.domains.auth.dependencies import get_current_user
 from app.domains.documents.dependencies import get_document_or_404, get_study_text
+from app.domains.documents.model import DocumentIdentifier
 from app.domains.quizzes.service import (
     iter_document_quizzes,
     prepare_quiz_questions,
@@ -69,7 +70,7 @@ def _latest_saved_quiz(db: Session, document_id: int, user_id: int) -> QuizGener
 
 @router.get("/documents/{document_id}/study-materials", response_model=StudyMaterialsResponse)
 def read_study_materials(
-    document_id: int,
+    document_id: DocumentIdentifier,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -86,7 +87,7 @@ def read_study_materials(
 @limiter.limit("5/hour") 
 def generate_summary(
     request: Request,
-    document_id: int, 
+    document_id: DocumentIdentifier,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):   
@@ -111,7 +112,7 @@ def generate_summary(
 @limiter.limit("5/hour")
 def generate_flashcards(
     request: Request,
-    document_id: int,
+    document_id: DocumentIdentifier,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -140,7 +141,7 @@ def generate_flashcards(
 @limiter.limit("5/hour")
 def generate_quiz(
     request: Request,
-    document_id: int,
+    document_id: DocumentIdentifier,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):

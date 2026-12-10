@@ -13,7 +13,7 @@ from app.core.storage import get_supabase_client
 from app.core.config import settings
 from app.core.database import begin_sqlite_transaction
 
-from app.domains.documents.model import Document
+from app.domains.documents.model import Document, DocumentIdentifier
 from app.domains.documents.pdf_text import PDFExtractionError, extract_pdf_text_from_bytes
 from app.domains.flashcards.model import Flashcard
 from app.domains.quizzes.model import Quiz, QuizAttempt
@@ -114,12 +114,12 @@ def list_user_documents(db: Session, current_user: User) -> list[Document]:
 # Find one document owned by current user
 def get_user_document(
     db: Session,
-    document_id: int,
+    document_id: DocumentIdentifier,
     current_user: User,
 ) -> Document | None:
     return (
         db.query(Document)
-        .filter(Document.id == document_id, Document.owner_id == current_user.id)
+        .filter(Document.matches_identifier(document_id), Document.owner_id == current_user.id)
         .first()
     )
 
@@ -165,12 +165,12 @@ def ensure_owned_document_references(db: Session, document_ids: list[int], owner
 
 
 # Delete a document file from Supabase Storage and remove its database record
-def delete_user_document(db: Session, document_id: int, current_user: User) -> bool:
+def delete_user_document(db: Session, document_id: DocumentIdentifier, current_user: User) -> bool:
     begin_sqlite_transaction(db, write=True)
     document = get_user_document(db, document_id, current_user)
     if document is None:
         return False
-    ensure_owned_document_references(db, [document_id], current_user.id)
+    ensure_owned_document_references(db, [document.id], current_user.id)
     
     if document.file_path:
         supabase = get_supabase_client()

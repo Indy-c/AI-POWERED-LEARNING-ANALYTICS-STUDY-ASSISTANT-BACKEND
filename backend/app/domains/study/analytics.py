@@ -23,7 +23,7 @@ def _utc(value: datetime) -> datetime:
 def _attempts(owner_id: int, document_id: int | None):
     query = (
         select(StudyAttempt, StudyQuiz.kind, StudyPart.number, StudySection.title,
-               Document.id, Document.original_filename, StudySection.id, StudyPart.id)
+               Document.id, Document.public_id, Document.original_filename, StudySection.id, StudyPart.id)
         .join(StudyQuiz, StudyAttempt.quiz_id == StudyQuiz.id)
         .join(StudyPart, StudyQuiz.part_id == StudyPart.id)
         .join(StudySection, StudyPart.section_id == StudySection.id)
@@ -34,9 +34,9 @@ def _attempts(owner_id: int, document_id: int | None):
 
 
 def _score(row, *, include_kind=False) -> dict:
-    attempt, kind, number, section_title, document_id, title, section_id, part_id = row
+    attempt, kind, number, section_title, document_id, public_id, title, section_id, part_id = row
     point = {
-        "id": attempt.id, "document_id": document_id, "document_title": title,
+        "id": attempt.id, "document_id": document_id, "document_public_id": public_id, "document_title": title,
         "section_title": section_title, "part_number": number, "created_at": _utc(attempt.created_at),
         "correct_answers": attempt.correct_answers, "total_questions": attempt.total_questions,
         "score_percentage": calculate_score_percentage(attempt.correct_answers, attempt.total_questions),
@@ -84,9 +84,10 @@ def read_analytics(db: Session, owner_id: int, document_id: int | None, timezone
     _require_owned_document(db, owner_id, document_id)
 
     sections = [
-        (section, title, created_at)
-        for section, title, created_at, unreadable in db.execute(
-            select(StudySection, Document.original_filename, Document.created_at, StudyIndex.unreadable_pages)
+        (section, public_id, title, created_at)
+        for section, public_id, title, created_at, unreadable in db.execute(
+            select(StudySection, Document.public_id, Document.original_filename,
+                   Document.created_at, StudyIndex.unreadable_pages)
             .join(Document, StudySection.document_id == Document.id)
             .join(StudyIndex, StudySection.document_id == StudyIndex.document_id)
             .where(Document.owner_id == owner_id, StudyIndex.status == "ready")
@@ -100,9 +101,11 @@ def read_analytics(db: Session, owner_id: int, document_id: int | None, timezone
     documents = {}
     next_candidates = []
     document_activity = {}
-    for section, title, created_at in sections:
+    for section, public_id, title, created_at in sections:
         doc_id = section.document_id
-        totals = documents.setdefault(doc_id, DocumentProgress(id=doc_id, title=title, created_at=_utc(created_at)))
+        totals = documents.setdefault(doc_id, DocumentProgress(
+            id=doc_id, public_id=public_id, title=title, created_at=_utc(created_at),
+        ))
         parts = progress[section.id]
         state = section_state(parts)
         setattr(totals, state, getattr(totals, state) + 1)
@@ -127,7 +130,8 @@ def read_analytics(db: Session, owner_id: int, document_id: int | None, timezone
         review_progress.needs_review += section_misses
         if focus_part_id is not None:
             review_targets.append(ReviewTarget(
-                document_id=doc_id, document_title=title, section_id=section.id, section_title=section.title,
+                document_id=doc_id, document_public_id=public_id, document_title=title,
+                section_id=section.id, section_title=section.title,
                 part_id=focus_part_id, missed_concepts=section_misses,
             ))
         unfinished = next((item for item in parts if item.state != "practiced"), None)
@@ -144,7 +148,8 @@ def read_analytics(db: Session, owner_id: int, document_id: int | None, timezone
             item[2].start_page,
         ))
         next_action = NextAction(
-            kind=kind, document_id=section.document_id, document_title=title,
+            kind=kind, document_id=section.document_id, document_public_id=documents[section.document_id].public_id,
+            document_title=title,
             section_id=section.id, section_title=section.title, part_id=part_id,
         )
 

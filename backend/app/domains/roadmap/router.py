@@ -5,6 +5,7 @@ from app.core.database import get_db
 from app.domains.ai_generation.service import GeminiNotConfigured
 from app.domains.auth.dependencies import get_current_user
 from app.domains.documents.dependencies import get_document_or_404, get_study_text
+from app.domains.documents.model import DocumentIdentifier
 from app.domains.roadmap.schemas import RoadmapResponse
 from app.domains.roadmap.service import generate_basic_roadmap, generate_gemini_roadmap
 from app.domains.users.model import User
@@ -15,7 +16,7 @@ router = APIRouter(prefix="/roadmap", tags=["Roadmap"])
 # Generate and save a study roadmap from one document
 @router.post("/documents/{document_id}", response_model=RoadmapResponse)
 def generate_document_roadmap(
-    document_id: int,
+    document_id: DocumentIdentifier,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):

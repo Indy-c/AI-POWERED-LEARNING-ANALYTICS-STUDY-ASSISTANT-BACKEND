@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, undefer
 
 from app.core.database import begin_sqlite_transaction
 from app.domains.documents.dependencies import get_original_pdf
-from app.domains.documents.model import Document
+from app.domains.documents.model import Document, DocumentIdentifier
 from app.domains.documents.pdf_text import PDFExtractionBusy, PDFExtractionError, index_pdf_for_study
 from app.domains.quizzes.service import calculate_score_percentage, grade_saved_quiz
 from app.domains.study import generation
@@ -47,9 +47,9 @@ class PartProgress:
         return "not_started"
 
 
-def _owned_document(db: Session, document_id: int, owner_id: int, *, lock=False) -> Document:
+def _owned_document(db: Session, document_id: DocumentIdentifier, owner_id: int, *, lock=False) -> Document:
     begin_sqlite_transaction(db, write=lock)
-    query = select(Document).where(Document.id == document_id, Document.owner_id == owner_id)
+    query = select(Document).where(Document.matches_identifier(document_id), Document.owner_id == owner_id)
     if lock and db.get_bind().dialect.name != "sqlite":
         query = query.with_for_update()
     document = db.scalar(query)
@@ -161,8 +161,8 @@ def _section_view(section: StudySection, parts: list[PartProgress]) -> SectionRe
     )
 
 
-def read_outline(db: Session, document_id: int, owner_id: int) -> Outline:
-    _owned_document(db, document_id, owner_id)
+def read_outline(db: Session, document_id: DocumentIdentifier, owner_id: int) -> Outline:
+    document_id = _owned_document(db, document_id, owner_id).id
     index = db.get(StudyIndex, document_id)
     if index is None:
         return Outline(document_id=document_id, status="not_prepared", reason=None,
@@ -176,10 +176,11 @@ def read_outline(db: Session, document_id: int, owner_id: int) -> Outline:
     )
 
 
-def prepare_outline(db: Session, document_id: int, owner_id: int) -> Outline:
+def prepare_outline(db: Session, document_id: DocumentIdentifier, owner_id: int) -> Outline:
     document = _owned_document(db, document_id, owner_id)
+    document_id, public_id = document.id, document.public_id
     if db.get(StudyIndex, document_id) is not None:
-        return read_outline(db, document_id, owner_id)
+        return read_outline(db, public_id, owner_id)
 
     # Release the read transaction while storage and the bounded worker run.
     db.expunge(document)
@@ -194,7 +195,7 @@ def prepare_outline(db: Session, document_id: int, owner_id: int) -> Outline:
     if result["status"] != "ready":
         logger.info("Guided PDF preparation ended with %s for document %d", result["status"], document_id)
 
-    _owned_document(db, document_id, owner_id, lock=True)
+    _owned_document(db, public_id, owner_id, lock=True)
     if db.get(StudyIndex, document_id) is None:
         db.add(StudyIndex(
             document_id=document_id, status=result["status"], reason=result["reason"],
@@ -204,11 +205,12 @@ def prepare_outline(db: Session, document_id: int, owner_id: int) -> Outline:
         if result["status"] == "ready":
             db.add_all([StudySection(document_id=document_id, **section) for section in result["sections"]])
         db.commit()
-    return read_outline(db, document_id, owner_id)
+    return read_outline(db, public_id, owner_id)
 
 
-def edit_outline(db: Session, document_id: int, owner_id: int, edit: OutlineEdit) -> Outline:
-    _owned_document(db, document_id, owner_id, lock=True)
+def edit_outline(db: Session, document_id: DocumentIdentifier, owner_id: int, edit: OutlineEdit) -> Outline:
+    document = _owned_document(db, document_id, owner_id, lock=True)
+    document_id, public_id = document.id, document.public_id
     index = db.get(StudyIndex, document_id)
     if index is None or index.status != "ready":
         raise HTTPException(409, "Prepare this PDF before editing its sections.")
@@ -243,7 +245,7 @@ def edit_outline(db: Session, document_id: int, owner_id: int, edit: OutlineEdit
         if item.id is None:
             db.add(StudySection(document_id=document_id, **item.model_dump(exclude={"id"})))
     db.commit()
-    return read_outline(db, document_id, owner_id)
+    return read_outline(db, public_id, owner_id)
 
 
 def prepare_section(db: Session, section_id: int, owner_id: int) -> SectionRead:
