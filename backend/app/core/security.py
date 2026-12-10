@@ -9,8 +9,11 @@ def hash_password(password: str) -> str:
     hashed_password = bcrypt.hashpw(password_bytes, bcrypt.gensalt())
     return hashed_password.decode("utf-8")
 
-# Check a plain password against a stored hashed password
-def verify_password(password: str, hashed_password: str) -> bool:
+# Verify a plain password against a hashed password using bcrypt
+def verify_password(password: str, hashed_password: str | None) -> bool:
+    if hashed_password is None:
+        return False
+
     password_bytes = password.encode("utf-8")
     hashed_password_bytes = hashed_password.encode("utf-8")
     return bcrypt.checkpw(password_bytes, hashed_password_bytes)

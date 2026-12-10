@@ -11,6 +11,7 @@ from app.domains.documents.model import Document
 from app.domains.quizzes.model import QuizAttempt
 from app.domains.flashcards.model import Flashcard
 from app.domains.study import model as study_models
+from app.domains.auth.model import GoogleOAuthFlow
 from alembic import context
 
 # this is the Alembic Config object, which provides
@@ -21,7 +22,7 @@ config.set_main_option("sqlalchemy.url", settings.database_url)
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # add your model's MetaData object here
 # for 'autogenerate' support

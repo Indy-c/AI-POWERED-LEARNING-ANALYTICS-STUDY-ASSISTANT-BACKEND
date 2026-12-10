@@ -22,9 +22,11 @@ from app.domains.analytics.router import router as analytics_router
 from app.domains.roadmap.router import router as roadmap_router
 from app.domains.study.router import router as study_router
 from app.core.rate_limit import limiter
+from app.core.access_logging import RedactGoogleCallbackQuery
 
 app = FastAPI(title = settings.app_name, description = "API for AI Learning Assistant", version = "1.0.0")
 logger = logging.getLogger(__name__)
+logging.getLogger("uvicorn.access").addFilter(RedactGoogleCallbackQuery())
 
 
 def _gemini_bad_request_hint(message: object) -> str:
@@ -64,7 +66,13 @@ async def handle_request_validation_error(
 ):
     route_path = getattr(request.scope.get("route"), "path", None)
 
-    if route_path in {"/users/register", "/users/me/password"}:
+    if route_path in {
+        "/users/register",
+        "/users/me/password",
+        "/users/me/google/start",
+        "/users/me/google/finish",
+        "/auth/google/finish",
+    }:
         return JSONResponse(
             status_code=422,
             content={

@@ -18,6 +18,8 @@ class UserRead(BaseModel):
     full_name: str
     is_active: bool
     role: str
+    has_password: bool
+    google_connected: bool
     created_at: datetime
     updated_at: datetime
     
