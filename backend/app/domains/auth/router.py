@@ -28,5 +28,8 @@ def login(request: Request, login_data: LoginRequest, db: Session = Depends(get_
             detail="Invalid email or password",
         )
     # Create and return an access token
-    access_token = create_access_token(subject=str(user.id))
+    access_token = create_access_token(
+        subject=str(user.id),
+        session_version=user.session_version,
+    )
     return TokenResponse(access_token=access_token)

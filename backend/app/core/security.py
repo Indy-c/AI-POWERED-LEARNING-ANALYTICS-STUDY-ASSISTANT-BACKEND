@@ -16,11 +16,15 @@ def verify_password(password: str, hashed_password: str) -> bool:
     return bcrypt.checkpw(password_bytes, hashed_password_bytes)
 
 # Create a signed JWT access token for a user
-def create_access_token(subject: str) -> str:
+def create_access_token(subject: str, session_version: int = 0) -> str:
     expire_at = datetime.now(timezone.utc) + timedelta(
         minutes=settings.access_token_expire_minutes
     )
-    payload = {"sub": subject, "exp": expire_at}
+    payload = {
+        "sub": subject,
+        "exp": expire_at,
+        "session_version": session_version,
+    }
 
     return jwt.encode(
         payload, 

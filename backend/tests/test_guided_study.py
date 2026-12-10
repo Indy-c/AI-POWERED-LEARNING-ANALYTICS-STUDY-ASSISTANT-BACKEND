@@ -2,7 +2,9 @@ import json
 from types import SimpleNamespace
 
 import fitz
+import httpx
 import pytest
+from google import genai
 from google.genai.errors import ClientError
 
 from .test_study_workflow import upload_pdf, workspace  # noqa: F401
@@ -40,7 +42,7 @@ def gemini(monkeypatch):
                 "choices": ["WHERE", "HAVING", "ORDER BY", "LIMIT"],
                 "correct_choice_index": 1,
                 "explanation": "HAVING filters groups.",
-                "source": {"page": 9, "quote": SOURCE},
+                "source_id": 1,
             } for number in ([1] if retry else [1, 2, 3])]}
         return SimpleNamespace(text=json.dumps(result))
 
@@ -114,21 +116,33 @@ def test_guided_learning_retry_and_dashboard(workspace, gemini):
     pre_retry = client.get("/analytics/study").json()
     assert pre_retry["next_action"]["kind"] == "review"
     assert pre_retry["next_action"]["section_id"] == section["id"]
+    assert pre_retry["review_progress"] == {"resolved": 0, "needs_review": 1}
+    assert [(row["part_id"], row["missed_concepts"]) for row in pre_retry["review_targets"]] == [(part_id, 1)]
     retry = client.post(f"{part_path}/practice", json={"retry": True}).json()["quiz"]
     assert retry["id"] != quiz["id"] and retry["kind"] == "retry"
     assert len(retry["questions"]) == 1
     assert retry["questions"][0]["question"] != quiz["questions"][0]["question"]
-    assert client.get("/analytics/study").json()["next_action"]["kind"] == "resume"
+    pending_retry = client.get("/analytics/study").json()
+    assert pending_retry["next_action"]["kind"] == "resume"
+    assert pending_retry["review_progress"] == pre_retry["review_progress"]
+    assert pending_retry["review_targets"] == pre_retry["review_targets"]
     retry_result = client.post(f"/study/quizzes/{retry['id']}/submit", json={"answers": [answers[1] | {"question_index": 0}]})
     assert retry_result.status_code == 200, retry_result.text
     assert not retry_result.json()["needs_review"]
     data = client.get("/analytics/study?timezone=Asia%2FBangkok").json()
+    assert data["review_progress"] == {"resolved": 1, "needs_review": 0}
+    assert data["review_targets"] == []
+    assert client.get("/analytics/study", params={"document_id": outline["document_id"]}).json()[
+        "review_progress"
+    ] == data["review_progress"]
     assert data["documents"][0]["practiced"] == 1
     assert len(data["daily_attempts"]) == 7
     assert sum(day["initial"] for day in data["daily_attempts"]) == 1
     assert sum(day["retry"] for day in data["daily_attempts"]) == 1
     assert len(data["scores"]) == 1 and len(data["recent_attempts"]) == 2
-    assert client.get("/analytics/study", headers=stranger).json()["scores"] == []
+    stranger_data = client.get("/analytics/study", headers=stranger).json()
+    assert stranger_data["scores"] == []
+    assert stranger_data["review_progress"] == {"resolved": 0, "needs_review": 0}
     assert client.get("/quizzes/attempts").json() == []
 
 
@@ -148,6 +162,92 @@ def test_rejects_invented_source_and_preserves_outline(workspace, gemini, monkey
     assert len(client.get(path).json()["sections"]) == len(outline["sections"])
 
 
+def test_practice_uses_exact_pdf_excerpts_for_selected_source_ids(monkeypatch):
+    from app.domains.study.generation import generate_practice
+
+    pages = [{"page": 9, "text": "WHERE filters rows."}, {"page": 10, "text": "HAVING\nfilters groups."}]
+    objectives = [{"id": 1, "title": "Filter groups"}]
+    calls = []
+
+    def generate_content(*, contents, **_):
+        calls.append(contents)
+        return SimpleNamespace(text=json.dumps({"questions": [{
+            "question": "Which clause keeps only cities with at least five orders?",
+            "topic_id": 1,
+            "choices": ["WHERE", "HAVING", "ORDER BY", "LIMIT"],
+            "correct_choice_index": 1,
+            "explanation": "HAVING applies after grouping.",
+            "source_id": 2,
+        }]}))
+
+    model = SimpleNamespace(generate_content=generate_content)
+    monkeypatch.setattr("app.domains.study.generation.get_gemini_client", lambda: SimpleNamespace(models=model))
+    question = generate_practice(pages, objectives, [])[0]
+    assert question["source"] == {"page": 10, "quote": "HAVING filters groups."}
+    assert "source_id" not in question
+    assert len(calls) == 1 and "[Excerpt 2, Page 10]\nHAVING filters groups." in calls[0]
+
+
+def test_practice_excerpts_keep_all_readable_content_on_the_right_page():
+    from app.domains.study.generation import _practice_sources
+
+    text = " ".join(f"Column_{index}" for index in range(100)) + "\n\nLast line."
+    sources = _practice_sources([{"page": 8, "text": ""}, {"page": 9, "text": text}])
+    assert list(sources) == list(range(1, len(sources) + 1))
+    assert len(sources) > 1
+    assert all(source.page == 9 and 8 <= len(source.quote) <= 360 for source in sources.values())
+    assert " ".join(source.quote for source in sources.values()) == " ".join(text.split())
+
+
+@pytest.mark.parametrize("first_error", ["unknown_source", "invalid_output", "unknown_source_twice"])
+def test_practice_retry_can_correct_unverified_output(workspace, gemini, monkeypatch, first_error):
+    client, _ = workspace
+    _, _, _, part_id = prepare(client)
+    path = f"/study/parts/{part_id}"
+    assert client.post(f"{path}/lesson").status_code == 200
+    initial = client.post(f"{path}/practice", json={"retry": False}).json()["quiz"]
+    answers = [{"question_index": index, "selected_choice_index": choice} for index, choice in enumerate([0, 1, 1])]
+    previous = client.post(f"/study/quizzes/{initial['id']}/submit", json={"answers": answers}).json()
+    assert previous["needs_review"]
+
+    prompts = []
+
+    def generate_content(*, contents, **_):
+        prompts.append(contents)
+        if first_error == "invalid_output" and len(prompts) == 1:
+            return SimpleNamespace(text='{"questions": []}')
+        rejected = len(prompts) == 1 or first_error == "unknown_source_twice"
+        return SimpleNamespace(text=json.dumps({"questions": [{
+            "question": "Which clause would keep only city groups with more than ten orders?",
+            "topic_id": 1,
+            "choices": ["WHERE", "HAVING", "ORDER BY", "LIMIT"],
+            "correct_choice_index": 1,
+            "explanation": "HAVING filters groups.",
+            "source_id": 999 if rejected else 1,
+        }]}))
+
+    model = SimpleNamespace(generate_content=generate_content)
+    monkeypatch.setattr("app.domains.study.generation.get_gemini_client", lambda: SimpleNamespace(models=model))
+    generated = client.post(f"{path}/practice", json={"retry": True})
+
+    assert len(prompts) == 2
+    assert all("Previous question wording" in prompt and SOURCE in prompt for prompt in prompts)
+    assert prompts[0] != prompts[1]
+    if first_error == "unknown_source_twice":
+        assert generated.status_code == 502
+        saved = client.get(path).json()
+        assert saved["quiz"] == initial and saved["feedback"] == previous
+    else:
+        assert generated.status_code == 200, generated.text
+        quiz = generated.json()["quiz"]
+        assert quiz["kind"] == "retry" and quiz["id"] != initial["id"]
+        assert "correct_choice_index" not in quiz["questions"][0]
+        result = client.post(f"/study/quizzes/{quiz['id']}/submit", json={
+            "answers": [{"question_index": 0, "selected_choice_index": 1}],
+        })
+        assert result.json()["answers"][0]["source"] == {"page": 9, "quote": SOURCE}
+
+
 @pytest.mark.parametrize(("provider_message", "reason"), [
     ("The response schema is too complex.", "response_schema"),
     ("API key not valid.", "api_key"),
@@ -161,7 +261,10 @@ def test_practice_provider_400_logs_safe_diagnostics(workspace, gemini, monkeypa
     lesson_response = client.post(f"{path}/lesson")
     assert lesson_response.status_code == 200
 
+    calls = []
+
     def reject_practice(**_):
+        calls.append(1)
         raise ClientError(400, {
             "error": {"status": "INVALID_ARGUMENT", "message": f"{provider_message} Private upstream detail."},
         })
@@ -171,6 +274,7 @@ def test_practice_provider_400_logs_safe_diagnostics(workspace, gemini, monkeypa
     response = client.post(f"{path}/practice", json={"retry": False})
 
     assert response.status_code == 502
+    assert len(calls) == 1
     assert response.json() == {"detail": "Generation is temporarily unavailable. Please try again."}
     assert "provider_status=INVALID_ARGUMENT" in caplog.text
     assert "operation=prepare_practice" in caplog.text
@@ -178,6 +282,57 @@ def test_practice_provider_400_logs_safe_diagnostics(workspace, gemini, monkeypa
     assert "Private upstream detail" not in caplog.text
     assert client.get(path).json()["lesson"] == lesson_response.json()["lesson"]
     assert client.get(path).json()["quiz"] is None
+
+
+@pytest.mark.parametrize(("statuses", "expected"), [
+    ([503, 200], 200),
+    ([503, 503], 502),
+    ([429], 429),
+])
+def test_practice_retry_handles_temporary_gemini_failure(workspace, gemini, monkeypatch, statuses, expected):
+    client, _ = workspace
+    _, _, _, part_id = prepare(client)
+    path = f"/study/parts/{part_id}"
+    assert client.post(f"{path}/lesson").status_code == 200
+    initial = client.post(f"{path}/practice", json={"retry": False}).json()["quiz"]
+    graded = client.post(f"/study/quizzes/{initial['id']}/submit", json={
+        "answers": [{"question_index": index, "selected_choice_index": choice} for index, choice in enumerate([0, 1, 1])],
+    }).json()
+    assert graded["needs_review"]
+
+    seen = []
+
+    def respond(request):
+        assert request.url.path.endswith(":generateContent")
+        code = statuses[len(seen)]
+        seen.append(code)
+        if code != 200:
+            status = "UNAVAILABLE" if code == 503 else "RESOURCE_EXHAUSTED"
+            return httpx.Response(code, json={"error": {"code": code, "status": status, "message": "Try later."}})
+        text = json.dumps({"questions": [{
+            "question": "Which clause filters bookstore totals after grouping?",
+            "topic_id": 1,
+            "choices": ["WHERE", "HAVING", "ORDER BY", "LIMIT"],
+            "correct_choice_index": 1,
+            "explanation": "HAVING filters groups.",
+            "source_id": 1,
+        }]})
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": text}]}}]})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        with genai.Client(vertexai=False, api_key="test-key", http_options={"httpx_client": transport}) as provider:
+            monkeypatch.setattr("app.domains.study.generation.get_gemini_client", lambda: provider)
+            result = client.post(f"{path}/practice", json={"retry": True})
+
+    assert result.status_code == expected, result.text
+    assert seen == statuses
+    if expected == 200:
+        assert result.json()["quiz"]["kind"] == "retry"
+        assert result.json()["quiz"]["id"] != initial["id"]
+    else:
+        saved = client.get(path).json()
+        assert saved["quiz"] == initial
+        assert saved["feedback"] == graded
 
 
 def test_oversized_part_is_split_without_skipping_text(monkeypatch):
@@ -204,13 +359,15 @@ def test_dashboard_only_recommends_readable_sections(workspace):
     assert blank["status"] == "no_text"
     assert client.get("/analytics/study").json()["next_action"] is None
 
-    document_id = upload_pdf(client, _pdf([""] * 8 + [SOURCE]))["id"]
+    document = upload_pdf(client, _pdf([""] * 8 + [SOURCE]))
+    document_id = document["id"]
     outline = client.post(f"/documents/{document_id}/study/prepare").json()
     assert outline["unreadable_pages"] == list(range(1, 9))
     progress = client.get("/analytics/study").json()
     assert progress["next_action"]["section_id"] == outline["sections"][1]["id"]
     assert progress["documents"] == [{
-        "id": document_id, "title": "notes.pdf", "not_started": 1,
+        "id": document_id, "title": "notes.pdf", "created_at": document["created_at"].removesuffix("Z") + "Z",
+        "not_started": 1,
         "in_progress": 0, "needs_review": 0, "practiced": 0,
     }]
 

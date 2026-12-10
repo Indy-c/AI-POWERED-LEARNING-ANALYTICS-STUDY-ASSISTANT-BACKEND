@@ -4,6 +4,8 @@ import logging
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from google.genai.errors import APIError
 from app.core.config import settings
 from slowapi.errors import RateLimitExceeded
@@ -56,6 +58,24 @@ async def handle_generation_error(request: Request, exc: APIError) -> JSONRespon
         return JSONResponse(status_code=429, content={"detail": "You've reached the generation limit. Try again later."})
     return JSONResponse(status_code=502, content={"detail": "Generation is temporarily unavailable. Please try again."})
 
+@app.exception_handler(RequestValidationError)
+async def handle_request_validation_error(
+    request: Request, exc: RequestValidationError
+):
+    route_path = getattr(request.scope.get("route"), "path", None)
+
+    if route_path in {"/users/register", "/users/me/password"}:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": {
+                    "code": "invalid_request",
+                    "message": "Check the required fields and try again.",
+                }
+            },
+        )
+
+    return await request_validation_exception_handler(request, exc)
 
 @app.exception_handler(RateLimitExceeded)
 def handle_rate_limit(request: Request, exc: RateLimitExceeded) -> JSONResponse:

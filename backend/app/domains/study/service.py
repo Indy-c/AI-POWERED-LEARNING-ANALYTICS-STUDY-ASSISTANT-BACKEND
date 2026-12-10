@@ -30,6 +30,7 @@ class PartProgress:
     pending: bool = False
     activity_at: datetime | None = None
     outcomes: dict[int, bool] = field(default_factory=dict)
+    ever_missed: set[int] | None = None
 
     @property
     def missed(self) -> set[int]:
@@ -83,7 +84,7 @@ def _sections(db: Session, document_id: int) -> list[StudySection]:
     ))
 
 
-def section_progress(db: Session, section_ids: list[int]) -> dict[int, list[PartProgress]]:
+def section_progress(db: Session, section_ids: list[int], *, track_review: bool = False) -> dict[int, list[PartProgress]]:
     grouped = {section_id: [] for section_id in section_ids}
     if not section_ids:
         return grouped
@@ -91,7 +92,7 @@ def section_progress(db: Session, section_ids: list[int]) -> dict[int, list[Part
     for part, has_lesson in db.execute(select(StudyPart, StudyPart.lesson.is_not(None)).where(
         StudyPart.section_id.in_(section_ids)
     ).order_by(StudyPart.number)):
-        parts[part.id] = PartProgress(part, has_lesson)
+        parts[part.id] = PartProgress(part, has_lesson, ever_missed=set() if track_review else None)
         grouped[part.section_id].append(parts[part.id])
     _apply_quiz_history(db, parts)
     return grouped
@@ -118,9 +119,14 @@ def _record_progress(progress, quiz_id, created_at, questions, answers, submitte
         progress.quiz_id = quiz_id
         progress.pending = answers is None
         progress.activity_at = submitted_at or created_at
-    if answers is not None and len(progress.outcomes) < 3:
-        for question, selected in zip(questions, answers, strict=True):
-            progress.outcomes.setdefault(question["topic_id"], selected == question["correct_choice_index"])
+    if answers is None or (len(progress.outcomes) == 3 and progress.ever_missed is None):
+        return
+    for question, selected in zip(questions, answers, strict=True):
+        topic_id = question["topic_id"]
+        correct = selected == question["correct_choice_index"]
+        progress.outcomes.setdefault(topic_id, correct)
+        if progress.ever_missed is not None and not correct:
+            progress.ever_missed.add(topic_id)
 
 
 def _part_progress(db: Session, part: StudyPart, *, up_to_quiz_id: int | None = None) -> PartProgress:

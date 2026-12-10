@@ -31,6 +31,14 @@ def get_current_user(
     if user_id is None:
         raise credential_exception
     user = db.get(User, int(user_id))
-    if user is None:
+    # Check if the session version in the token matches the user's current session version
+    token_version = payload.get("session_version", 0)
+
+    if user_id is None or type(token_version) is not int or token_version < 0:
         raise credential_exception
+
+    user = db.get(User, int(user_id))
+    if user is None or user.session_version != token_version:
+        raise credential_exception
+
     return user
