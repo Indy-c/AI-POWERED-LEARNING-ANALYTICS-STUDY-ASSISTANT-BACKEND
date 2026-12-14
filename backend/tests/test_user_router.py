@@ -60,6 +60,47 @@ def test_password_login_rejects_google_only_account(account):
     assert response.status_code == 401
     assert response.json() == {"detail": "Invalid email or password"}
 
+
+@pytest.mark.parametrize("user_id", ["1", "2"])
+def test_profile_can_rename_the_signed_in_user(account, user_id):
+    client, _ = account
+    headers = {"Authorization": f"Bearer {create_access_token(user_id)}"}
+    other_id = "1" if user_id == "2" else "2"
+    other_headers = {"Authorization": f"Bearer {create_access_token(other_id)}"}
+    before = client.get("/users/me", headers=headers).json()
+    other_before = client.get("/users/me", headers=other_headers).json()
+
+    result = client.patch("/users/me", headers=headers, json={"full_name": "  Morgan Lee  "})
+
+    assert result.status_code == 200
+    renamed = result.json()
+    assert renamed["full_name"] == "Morgan Lee"
+    for key in ("id", "email", "has_password", "google_connected", "created_at", "role"):
+        assert renamed[key] == before[key]
+    assert client.get("/users/me", headers=headers).json() == renamed
+    assert client.get("/users/me", headers=other_headers).json() == other_before
+
+
+@pytest.mark.parametrize("body", [
+    {},
+    {"full_name": "   "},
+    {"full_name": "A" * 151},
+    {"full_name": "A\x00B"},
+    {"full_name": "Valid Name", "email": "other@study-pilot-demo.org"},
+])
+def test_profile_rejects_invalid_or_uneditable_fields(account, body):
+    client, _ = account
+
+    assert client.patch("/users/me", json=body).status_code == 422
+    assert client.get("/users/me").json()["full_name"] == "Test Student"
+
+
+def test_profile_update_requires_authentication(account):
+    client, _ = account
+
+    assert client.patch("/users/me", headers={"Authorization": "Bearer invalid"},
+                        json={"full_name": "Another Name"}).status_code == 401
+
 def test_account_deletion_requires_current_password_and_preserves_data_on_failure(account):
     client, removed = account
     assert client.delete("/users/me").status_code == 405

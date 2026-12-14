@@ -8,8 +8,14 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.rate_limit import limiter
 from app.core.security import create_access_token, verify_password
-from app.domains.users.schemas import AccountDeletionRequest, UserCreate, UserRead, PasswordChangeRequest
-from app.domains.users.service import get_user_by_email, create_user, delete_current_user_account, update_user_password
+from app.domains.users.schemas import AccountDeletionRequest, PasswordChangeRequest, ProfileUpdate, UserCreate, UserRead
+from app.domains.users.service import (
+    create_user,
+    delete_current_user_account,
+    get_user_by_email,
+    update_profile_name,
+    update_user_password,
+)
 from app.domains.users.model import User
 from app.domains.users.password_policy import require_new_password
 from app.domains.auth.email_actions import RegistrationFinish, claim_action, invalid_link
@@ -48,6 +54,15 @@ def register_user(request: Request, registration: RegistrationFinish, db: Sessio
 @router.get("/me", response_model=UserRead)
 def read_current_user(current_user: User = Depends(get_current_user)):
     return current_user
+
+
+@router.patch("/me", response_model=UserRead)
+def update_current_user(
+    profile: ProfileUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return update_profile_name(db, current_user, profile.full_name)
 
 # Delete the current user's account and all owned data
 @router.post("/me/delete")

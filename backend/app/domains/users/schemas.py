@@ -1,5 +1,7 @@
-from pydantic import BaseModel, EmailStr, SecretStr
 from datetime import datetime
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, EmailStr, SecretStr, StringConstraints
 
 # Data needed to create a new user
 class UserCreate(BaseModel):
@@ -10,6 +12,14 @@ class UserCreate(BaseModel):
 
 class AccountDeletionRequest(BaseModel):
     password: SecretStr
+
+
+class ProfileUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: Annotated[str, StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=150, pattern=r"^[^\x00-\x1f\x7f]+$",
+    )]
 
 # Data returned when fetching user details
 class UserRead(BaseModel):

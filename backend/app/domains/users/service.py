@@ -35,6 +35,14 @@ def create_user(db: Session, user_data: UserCreate, *, verified_at: datetime | N
 
     return db_user
 
+
+def update_profile_name(db: Session, user: User, name: str) -> User:
+    if user.full_name != name:
+        user.full_name = name
+        db.commit()
+        db.refresh(user)
+    return user
+
 # Delete the current user and all owned data
 def delete_current_user_account(db: Session, current_user: User) -> None:
     begin_sqlite_transaction(db, write=True)
