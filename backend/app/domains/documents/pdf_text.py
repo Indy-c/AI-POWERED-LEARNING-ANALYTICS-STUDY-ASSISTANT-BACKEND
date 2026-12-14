@@ -2,11 +2,11 @@ import json
 import re
 import subprocess
 import sys
-from collections import Counter
-from heapq import nsmallest
+from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import median
 from threading import BoundedSemaphore
+from typing import NamedTuple
 
 
 class PDFExtractionError(Exception):
@@ -24,6 +24,23 @@ _STUDY_MAX_PAGES = 300
 _STUDY_MAX_TEXT_CHARS = 1_000_000
 _STUDY_SECTION_PAGES = 8
 _PAGE_COUNTER_SUFFIX = re.compile(r"\s+(?:[|:-]\s*)?page\s+\d+(?:\s+of\s+\d+)?$")
+_NUMBERED_HEADING = re.compile(r"^(\d{1,3}(?:\.\d{1,3}){1,3})\.?\s+[^\W\d_]")
+_DOT_LEADER = re.compile(r"(?:\.\s*){3,}\d+\s*$")
+
+
+class _HeadingLine(NamedTuple):
+    title: str
+    size: float
+    top: float
+    bottom: float
+    bold: bool
+
+
+class _NumberedHeading(NamedTuple):
+    title: str
+    number: tuple[int, ...]
+    size: float
+    bold: bool
 
 # Extract plain text from a PDF file
 def extract_pdf_text(file_path: str) -> str:
@@ -112,6 +129,7 @@ def _index_in_worker(file_bytes: bytes) -> dict:
         starts = _bookmark_starts(pdf, page_count) if page_count > _STUDY_SECTION_PAGES else []
         detect_headings = page_count > _STUDY_SECTION_PAGES and not starts
         page_headings = {}
+        numbered_headings = {}
         pages = []
         unreadable = []
         total_chars = 0
@@ -126,10 +144,10 @@ def _index_in_worker(file_bytes: bytes) -> dict:
             if not text:
                 unreadable.append(number)
             elif detect_headings:
-                page_headings[number] = _page_heading_candidates(text_page)
+                page_headings[number], numbered_headings[number] = _page_heading_candidates(text_page)
 
         if detect_headings:
-            starts = _heading_starts(page_headings)
+            starts = _numbered_heading_starts(numbered_headings) or _heading_starts(page_headings)
         index.update(
             status="ready" if total_chars else "no_text",
             reason=None if total_chars else "PDF has no selectable text",
@@ -155,14 +173,13 @@ def _bookmark_starts(pdf, page_count: int) -> list[tuple[int, str]]:
     return sorted(starts.items())
 
 
-def _page_heading_candidates(text_page) -> list[tuple[str, bool]]:
+def _page_heading_candidates(text_page) -> tuple[list[tuple[str, bool]], list[_NumberedHeading]]:
+    from fitz import TEXT_FONT_BOLD
+
     layout = text_page.extractDICT()
-    # Check only the leading lines, with a few more lines for a local body size.
     # The text page was built without images and is reused rather than reparsed.
-    lines = nsmallest(
-        10,
-        (line for block in layout["blocks"] for line in block["lines"]
-         if line["bbox"][1] < layout["height"] * 0.85),
+    lines = sorted(
+        (line for block in layout["blocks"] for line in block["lines"]),
         key=lambda line: (line["bbox"][1], line["bbox"][0]),
     )
     samples = []
@@ -170,22 +187,76 @@ def _page_heading_candidates(text_page) -> list[tuple[str, bool]]:
         spans = [span for span in line["spans"] if span["text"].strip()]
         if not spans:
             continue
-        title = " ".join("".join(span["text"] for span in spans).split())
-        size = max(spans, key=lambda span: len(span["text"]))["size"]
+        title = " ".join("".join(span["text"] for span in line["spans"]).split())
+        main_span = max(spans, key=lambda span: len(span["text"]))
         _, top, _, bottom = line["bbox"]
-        samples.append((title, size, top, bottom))
+        samples.append(_HeadingLine(
+            title, main_span["size"], top, bottom, bool(main_span["flags"] & TEXT_FONT_BOLD),
+        ))
 
+    leading = [line for line in samples[:10] if line.top < layout["height"] * 0.85]
     candidates = []
-    for offset, (title, size, top, bottom) in enumerate(samples[:3]):
+    for offset, (title, size, top, bottom, _) in enumerate(leading[:3]):
         if top > layout["height"] / 3 or not 4 <= len(title) <= 120:
             continue
         if not any(char.isalpha() for char in title):
             continue
-        below = [other_size for _, other_size, other_top, _ in samples[offset + 1:]
-                 if other_top >= bottom]
+        below = [line.size for line in leading[offset + 1:] if line.top >= bottom]
         body_size = median(below) if below else size
         candidates.append((title, size >= max(body_size * 1.3, body_size + 3)))
+    return candidates, _numbered_candidates(samples)
+
+
+def _numbered_candidates(lines: list[_HeadingLine]) -> list[_NumberedHeading]:
+    matches = [_NUMBERED_HEADING.match(line.title) for line in lines]
+    body_sizes = [line.size for line, match in zip(lines, matches) if not match and len(line.title) >= 10]
+    if len(body_sizes) < 2:
+        return []
+
+    body_size = median(body_sizes)
+    candidates = []
+    for offset, (line, match) in enumerate(zip(lines, matches)):
+        if not match or len(line.title) > 120 or _DOT_LEADER.search(line.title):
+            continue
+        if offset and line.top - lines[offset - 1].bottom < body_size * 0.35:
+            continue
+        if line.size < body_size * 1.12 and not (line.bold and line.size >= body_size):
+            continue
+        number = tuple(int(part) for part in match[1].split("."))
+        candidates.append(_NumberedHeading(line.title, number, line.size, line.bold))
     return candidates
+
+
+def _numbered_heading_starts(pages: dict[int, list[_NumberedHeading]]) -> list[tuple[int, str]]:
+    occurrences = Counter(title for headings in pages.values() for title in {item.title.casefold() for item in headings})
+    siblings = defaultdict(list)
+    for page, headings in pages.items():
+        for heading in headings:
+            if occurrences[heading.title.casefold()] == 1:
+                siblings[heading.number[:-1]].append((page, heading))
+
+    # A consecutive pair with the same formatting is stronger evidence than a standalone decimal number.
+    confirmed = set()
+    for group in siblings.values():
+        for previous, current in zip(group, group[1:]):
+            left, right = previous[1], current[1]
+            similar_style = left.bold == right.bold and abs(left.size - right.size) <= max(left.size, right.size) * 0.08
+            if right.number[-1] == left.number[-1] + 1 and similar_style:
+                confirmed.update((previous, current))
+
+    if not confirmed:
+        return []
+    depth = min(len(heading.number) for _, heading in confirmed)
+    starts = []
+    for page, headings in pages.items():
+        titles = dict.fromkeys(
+            heading.title for heading in headings
+            if (page, heading) in confirmed and len(heading.number) == depth
+        )
+        if titles:
+            starts.append((page, "; ".join(titles)))
+    # One page of numbered text does not establish a multi-page outline.
+    return starts if len(starts) >= 2 else []
 
 
 def _heading_starts(page_headings: dict[int, list[tuple[str, bool]]]) -> list[tuple[int, str]]:

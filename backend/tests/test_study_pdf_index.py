@@ -1,4 +1,5 @@
 import subprocess
+from types import SimpleNamespace
 
 import fitz
 import pytest
@@ -111,6 +112,84 @@ def test_prominent_slide_headings_ignore_running_headers_and_include_front_matte
     assert [section["title"] for section in index["sections"]] == [
         "Front matter", *(f"Topic {i}" for i in range(2, 11)),
     ]
+
+
+def _numbered_page(*headings):
+    content = [(50, 9, "Running header"), (120, 9, "Paragraph at the top of the page")]
+    for position, title in enumerate(headings):
+        top = 340 + 180 * position
+        content.extend([
+            (top - 50, 9, "Last line before the heading"),
+            (top, 11, title),
+            (top + 28, 9, "Beginning of the next topic."),
+        ])
+    return content
+
+
+def test_numbered_headings_below_page_top_are_grouped_by_page():
+    content = _pdf([
+        "Textbook introduction",
+        _numbered_page("7.1 Workload Assumptions"),
+        _numbered_page("7.2 Scheduling Metrics", "7.3 First In, First Out (FIFO)"),
+        "More about FIFO",
+        _numbered_page("7.4 Shortest Job First"),
+        *(["Practice material"] * 4),
+    ])
+
+    index = pdf_text.index_pdf_for_study(content)
+
+    assert _ranges(index) == [(1, 1), (2, 2), (3, 4), (5, 9)]
+    assert [section["title"] for section in index["sections"]] == [
+        "Front matter", "7.1 Workload Assumptions",
+        "7.2 Scheduling Metrics; 7.3 First In, First Out (FIFO)", "7.4 Shortest Job First",
+    ]
+
+
+def test_numbered_heading_preserves_spaces_in_separate_pdf_spans():
+    def line(top, size, *texts):
+        return {
+            "bbox": (72, top, 200, top + size),
+            "spans": [{"text": text, "size": size, "flags": 0} for text in texts],
+        }
+
+    layout = {"height": 842, "blocks": [{"lines": [
+        line(90, 9, "Intro paragraph"),
+        line(400, 11, "7.2", " ", "Scheduling", " ", "Metrics"),
+        line(435, 9, "Topic introduction and example"),
+    ]}]}
+    text_page = SimpleNamespace(extractDICT=lambda: layout)
+
+    _, numbered = pdf_text._page_heading_candidates(text_page)
+
+    assert [heading.title for heading in numbered] == ["7.2 Scheduling Metrics"]
+
+
+def test_bookmarks_override_numbered_headings():
+    content = _pdf(
+        [_numbered_page("3.1 Reading"), _numbered_page("3.2 Practice"), *(["Notes"] * 7)],
+        bookmarks=[[1, "Reading and practice", 1]],
+    )
+
+    index = pdf_text.index_pdf_for_study(content)
+
+    assert index["sections"] == [{"title": "Reading and practice", "start_page": 1, "end_page": 9}]
+
+
+def test_numbered_body_lines_and_isolated_display_numbers_keep_page_ranges():
+    content = _pdf([
+        [(80, 9, "Practice figures"), (100, 9, "2.1 litres of water per minute"),
+         (120, 9, "Record the measurement on the worksheet.")],
+        [(80, 9, "Practice figures"), (100, 9, "2.2 litres of water per minute"),
+         (120, 9, "Record the measurement on the worksheet.")],
+        _numbered_page("5.1 Example diagram"),
+        _numbered_page("5.4 Another diagram"),
+        *(["Working notes"] * 5),
+    ])
+
+    index = pdf_text.index_pdf_for_study(content)
+
+    assert _ranges(index) == [(1, 8), (9, 9)]
+    assert [section["title"] for section in index["sections"]] == ["Pages 1-8", "Pages 9-9"]
 
 
 @pytest.mark.parametrize("running_header", [False, True], ids=["plain-text", "repeated-header"])
