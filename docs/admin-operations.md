@@ -37,14 +37,15 @@ authorization from the current database user, not from JWT role claims.
 
 - Register `app.domains.admin.router.router` once. Load
   `app.domains.admin.model` and `app.domains.tutor.model` in Alembic metadata.
-  Revision `b7e3c1245fa9` follows tutor revision `a92b684df127`.
+  Revision `b7e3c1245fa9` follows tutor revision `a92b684df127`. Keep the
+  historical tutor table for existing evidence references; it has no chat API.
 - Centralize Gemini dispatch at the existing provider boundary shared across
-  summary, flashcards, quizzes, roadmap, guided study and tutor. Move the direct
+  summary, flashcards, quizzes, roadmap and guided study. Move the direct
   `client.models.generate_content` calls behind one wrapper and give each caller
   a fixed operation label. Wrap one dispatched call, not both the router and
   provider. Do not wrap cache hits, local fallbacks, or calls skipped because the
   provider is not configured.
-- Use `with track_ai_call("tutor"):` around the synchronous dispatch, from
+- Use `with track_ai_call("study_lesson"):` around a synchronous lesson dispatch, from
   `app.domains.admin.telemetry`. Provider exceptions must leave the context
   before fallback handling for failures to count. If the operation should also
   count malformed responses as failures, perform validation inside the measured

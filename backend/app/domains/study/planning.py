@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -13,7 +13,6 @@ from app.domains.documents.model import Document
 from app.domains.study.analytics import _require_owned_document, _utc
 from app.domains.study.model import StudyIndex, StudyPart, StudySection
 from app.domains.study.service import section_progress
-from app.domains.study.study_activity_report import ReportWindow, StudyActivityReport, export_attempts, read_study_report
 from app.domains.users.model import User
 
 
@@ -113,7 +112,7 @@ def read_study_plan(db: Session, owner_id: int, document_id: int | None) -> Stud
     return StudyPlan(actions=[item.action for item in ranked])
 
 
-router = APIRouter(tags=["Study planning and reporting"])
+router = APIRouter(tags=["Study planning"])
 
 
 @router.get("/study/plan", response_model=StudyPlan)
@@ -122,27 +121,3 @@ def get_study_plan(
     db: Session = Depends(get_db), user: User = Depends(get_current_user),
 ):
     return read_study_plan(db, user.id, document_id)
-
-
-@router.get("/analytics/study/report", response_model=StudyActivityReport)
-def get_study_report(
-    days: ReportWindow = Query(ReportWindow.month),
-    timezone: str = Query("UTC", max_length=64),
-    document_id: int | None = Query(None, ge=1),
-    db: Session = Depends(get_db), user: User = Depends(get_current_user),
-):
-    return read_study_report(db, user.id, days, timezone, document_id)
-
-
-@router.get("/analytics/study/report/export", response_class=Response)
-def get_study_report_export(
-    days: ReportWindow = Query(ReportWindow.month),
-    timezone: str = Query("UTC", max_length=64),
-    document_id: int | None = Query(None, ge=1),
-    db: Session = Depends(get_db), user: User = Depends(get_current_user),
-):
-    filename, content = export_attempts(db, user.id, days, timezone, document_id)
-    return Response(content, media_type="text/csv", headers={
-        "Content-Disposition": f'attachment; filename="{filename}"',
-        "Cache-Control": "no-store",
-    })

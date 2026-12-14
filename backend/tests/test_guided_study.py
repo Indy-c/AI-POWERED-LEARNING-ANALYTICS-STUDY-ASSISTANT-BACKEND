@@ -32,7 +32,7 @@ def gemini(monkeypatch):
                 "objectives": ["Filter rows", "Filter groups", "Read group totals"],
                 "explanation": SOURCE,
                 "example": "Use HAVING COUNT(*) > 2 to keep groups with more than two rows.",
-                "sources": [{"page": 9, "quote": SOURCE}],
+                "source_ids": [2],
             }
         else:
             retry = "Previous question wording" in contents
@@ -70,17 +70,10 @@ def prepare(client):
     return path, outline, section, response.json()["parts"][0]["id"]
 
 
-def test_guided_learning_retry_and_dashboard(workspace, gemini, monkeypatch):
+def test_guided_learning_retry_and_dashboard(workspace, gemini):
     client, _ = workspace
     path, outline, section, part_id = prepare(client)
     assert not gemini
-    monkeypatch.setattr("app.domains.tutor.generation.answer_question",
-                        lambda _question, _recent, excerpts: ("HAVING filters groups.", excerpts[:1]))
-    tutor_path = f"/documents/{outline['document_id']}/tutor"
-    turn = client.post(tutor_path, json={"question": "How does HAVING filter groups?"})
-    assert turn.status_code == 201, turn.text
-    assert turn.json()["sources"][0]["quote"] == SOURCE
-    assert client.get(tutor_path).json()["turns"][0]["id"] == turn.json()["id"]
     part_path = f"/study/parts/{part_id}"
     stranger = {"X-Test-User": "2"}
     assert client.get(path, headers=stranger).status_code == 404
@@ -89,7 +82,9 @@ def test_guided_learning_retry_and_dashboard(workspace, gemini, monkeypatch):
 
     lesson = client.post(f"{part_path}/lesson")
     assert lesson.status_code == 200, lesson.text
-    assert "[Page 9]" in gemini[-1] and "[Page 10]" in gemini[-1] and "[Page 1]" not in gemini[-1]
+    assert "[Excerpt 1, Page 9]" in gemini[-1] and "[Excerpt 2, Page 10]" in gemini[-1]
+    assert ", Page 1]" not in gemini[-1]
+    assert lesson.json()["lesson"]["sources"] == [{"page": 10, "quote": SOURCE}]
     assert client.post(f"{part_path}/lesson").json() == lesson.json()
     assert len(gemini) == 1
     quiz_response = client.post(f"{part_path}/practice", json={"retry": False})
@@ -165,7 +160,7 @@ def test_rejects_invented_source_and_preserves_outline(workspace, gemini, monkey
         "objectives": ["Rows", "Groups", "Totals"],
         "explanation": "Filters",
         "example": "Use a query",
-        "sources": [{"page": 1, "quote": SOURCE}],
+        "source_ids": [1, 99],
     }
     model = SimpleNamespace(generate_content=lambda **_: SimpleNamespace(text=json.dumps(fake_lesson)))
     monkeypatch.setattr("app.domains.study.generation.get_gemini_client", lambda: SimpleNamespace(models=model))
@@ -201,10 +196,10 @@ def test_practice_uses_exact_pdf_excerpts_for_selected_source_ids(monkeypatch):
 
 
 def test_practice_excerpts_keep_all_readable_content_on_the_right_page():
-    from app.domains.study.generation import _practice_sources
+    from app.domains.study.generation import _excerpt_sources
 
     text = " ".join(f"Column_{index}" for index in range(100)) + "\n\nLast line."
-    sources = _practice_sources([{"page": 8, "text": ""}, {"page": 9, "text": text}])
+    sources = _excerpt_sources([{"page": 8, "text": ""}, {"page": 9, "text": text}])
     assert list(sources) == list(range(1, len(sources) + 1))
     assert len(sources) > 1
     assert all(source.page == 9 and 8 <= len(source.quote) <= 360 for source in sources.values())

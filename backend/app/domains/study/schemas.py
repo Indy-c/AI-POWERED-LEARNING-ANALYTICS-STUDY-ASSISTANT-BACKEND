@@ -26,7 +26,7 @@ class LessonDraft(BaseModel):
     objectives: list[Title] = Field(min_length=3, max_length=3)
     explanation: LessonText
     example: LessonText
-    sources: list[SourceRef] = Field(min_length=1, max_length=4)
+    source_ids: list[Annotated[int, Field(ge=1)]] = Field(min_length=1, max_length=4)
 
 
 class LessonRead(BaseModel):

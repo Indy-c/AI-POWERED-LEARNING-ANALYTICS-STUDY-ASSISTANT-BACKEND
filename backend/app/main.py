@@ -22,7 +22,6 @@ from app.domains.analytics.router import router as analytics_router
 from app.domains.roadmap.router import router as roadmap_router
 from app.domains.study.router import router as study_router
 from app.domains.study.planning import router as planning_router
-from app.domains.tutor.router import router as tutor_router
 from app.domains.admin.router import router as admin_router
 from app.core.rate_limit import limiter
 from app.core.access_logging import RedactGoogleCallbackQuery
@@ -151,5 +150,4 @@ app.include_router(analytics_router)
 app.include_router(roadmap_router)
 app.include_router(study_router)
 app.include_router(planning_router)
-app.include_router(tutor_router)
 app.include_router(admin_router)

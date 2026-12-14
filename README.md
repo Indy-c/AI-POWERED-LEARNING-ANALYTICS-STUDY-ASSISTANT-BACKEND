@@ -208,8 +208,6 @@ Completed backend features:
 - Analytics dashboard endpoint
 - Basic and Gemini-ready study roadmap endpoint
 - Personalized Study Plan from practice outcomes
-- Private PDF tutor conversations with page citations
-- Activity reports and attempt-level CSV exports
 - Administrator account operations and consent-based content reports
 - CORS middleware for local frontend integration
 - Rate limiting for selected endpoints
