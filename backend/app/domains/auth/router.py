@@ -1,4 +1,7 @@
-from fastapi import APIRouter, Request, Depends, HTTPException, status
+import secrets
+
+from fastapi import APIRouter, BackgroundTasks, Request, Depends, HTTPException, Response, status
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from urllib.parse import urlencode
@@ -7,11 +10,17 @@ from fastapi.responses import RedirectResponse
 from httpx import Client
 
 from app.core.database import get_db
-from app.core.security import create_access_token, verify_password
+from app.core.security import create_access_token, hash_password, verify_password
 from app.core.rate_limit import limiter
 from app.core.config import settings
 from app.domains.auth.schemas import GoogleAuthConfig, GoogleAuthStartRequest, GoogleAuthStartResponse, LoginRequest, TokenResponse, GoogleAuthFinishRequest
 from app.domains.users.service import get_user_by_email
+from app.domains.users.model import User
+from app.domains.users.password_policy import require_new_password
+from app.domains.auth import email_delivery
+from app.domains.auth.email_actions import (
+    EmailActionStart, PasswordResetFinish, claim_action, invalid_link, is_supported_inbox, issue_action,
+)
 from app.domains.auth.google_service import start_google_sign_in, claim_google_callback, save_google_handoff, get_or_create_google_user, redeem_google_sign_in_handoff, GoogleAccountConflict
 from app.domains.auth.google_oauth import GoogleOAuthError, exchange_google_code, verify_google_identity
 
@@ -24,13 +33,14 @@ router = APIRouter(prefix="/auth", tags=["Auth"])
 def login(request: Request, login_data: LoginRequest, db: Session = Depends(get_db)):
     # Find the user by email
     user = get_user_by_email(db, login_data.email)
-    if user is None or user.hashed_password is None:
+    if (user is None or not user.is_active or user.email_verified_at is None
+            or user.hashed_password is None or not is_supported_inbox(user.email)):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
         )
     # Verify the password
-    if not verify_password(login_data.password, user.hashed_password):
+    if len(login_data.password.encode("utf-8")) > 72 or not verify_password(login_data.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
@@ -41,6 +51,66 @@ def login(request: Request, login_data: LoginRequest, db: Session = Depends(get_
         session_version=user.session_version,
     )
     return TokenResponse(access_token=access_token)
+
+
+@router.get("/password-email/config")
+def get_password_email_config():
+    return {"enabled": email_delivery.can_send()}
+
+
+def _require_email_delivery() -> None:
+    if not email_delivery.can_send():
+        raise HTTPException(503, "Account email is temporarily unavailable. Try again later.")
+
+
+@router.post("/register/start", status_code=202)
+@limiter.limit("10/hour")
+def start_registration(request: Request, submission: EmailActionStart, tasks: BackgroundTasks,
+                       db: Session = Depends(get_db)):
+    if not is_supported_inbox(submission.email):
+        raise HTTPException(422, detail={"code": "unsupported_email",
+                                         "message": "Enter an email address where you can receive mail."})
+    _require_email_delivery()
+    resend_key = secrets.token_urlsafe(32)
+    previous = submission.resend_key.get_secret_value() if submission.resend_key else None
+    if get_user_by_email(db, submission.email) is None:
+        token = issue_action(db, submission.email, "register", resend_key=resend_key, previous_key=previous)
+        if token:
+            tasks.add_task(email_delivery.send_action, submission.email, "register", token)
+    return {"message": "If this address can be registered, we'll email you a link.", "resend_key": resend_key}
+
+
+@router.post("/password/reset/start", status_code=202)
+@limiter.limit("10/hour")
+def start_password_reset(request: Request, submission: EmailActionStart, tasks: BackgroundTasks,
+                         db: Session = Depends(get_db)):
+    _require_email_delivery()
+    resend_key = secrets.token_urlsafe(32)
+    previous = submission.resend_key.get_secret_value() if submission.resend_key else None
+    user = get_user_by_email(db, submission.email)
+    if (user is not None and user.is_active and user.hashed_password is not None
+            and user.email_verified_at is not None and is_supported_inbox(user.email)):
+        token = issue_action(db, user.email, "reset", user, resend_key=resend_key, previous_key=previous)
+        if token:
+            tasks.add_task(email_delivery.send_action, user.email, "reset", token)
+    return {"message": "If this address has an account with a password, we'll email you a reset link.",
+            "resend_key": resend_key}
+
+
+@router.post("/password/reset/finish", status_code=204, response_class=Response)
+@limiter.limit("10/hour")
+def finish_password_reset(request: Request, submission: PasswordResetFinish, db: Session = Depends(get_db)):
+    password = submission.new_password.get_secret_value()
+    require_new_password(password)
+    action = claim_action(db, submission.token.get_secret_value(), "reset")
+    changed = db.execute(update(User).where(
+        User.id == action.user_id, User.session_version == action.session_version,
+        User.is_active.is_(True), User.email_verified_at.is_not(None), User.hashed_password.is_not(None),
+    ).values(hashed_password=hash_password(password), session_version=User.session_version + 1))
+    if changed.rowcount != 1:
+        raise invalid_link()
+    db.commit()
+    return Response(status_code=204)
 
 # Get the Google authentication configuration
 @router.get("/google/config", response_model=GoogleAuthConfig)

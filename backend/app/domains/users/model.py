@@ -19,6 +19,7 @@ class User(Base):
     full_name: Mapped[str] = mapped_column(String(150), nullable=False)
     hashed_password: Mapped[str | None] = mapped_column(String(255), nullable=True)
     google_subject: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     session_version: Mapped[int] = mapped_column(
         default=0, server_default="0", nullable=False
     )

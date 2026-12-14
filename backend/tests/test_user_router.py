@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -14,6 +16,7 @@ from .test_user_service import create_fake_supabase_client
 
 
 PASSWORD = "Test password with spaces "
+ACCOUNT_EMAIL = "student@study-pilot-demo.org"
 
 
 @pytest.fixture
@@ -21,7 +24,8 @@ def account(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     with Session(engine) as db:
-        db.add(User(id=1, email="student@example.com", full_name="Test Student", hashed_password=hash_password(PASSWORD)))
+        db.add(User(id=1, email=ACCOUNT_EMAIL, full_name="Test Student",
+                    hashed_password=hash_password(PASSWORD), email_verified_at=datetime.now(UTC)))
         db.add(Document(id=1, owner_id=1, original_filename="test.pdf", stored_filename="test.pdf",
                         file_path="users/1/documents/test.pdf"))
         db.add(User(
@@ -55,6 +59,47 @@ def test_password_login_rejects_google_only_account(account):
 
     assert response.status_code == 401
     assert response.json() == {"detail": "Invalid email or password"}
+
+
+@pytest.mark.parametrize("user_id", ["1", "2"])
+def test_profile_can_rename_the_signed_in_user(account, user_id):
+    client, _ = account
+    headers = {"Authorization": f"Bearer {create_access_token(user_id)}"}
+    other_id = "1" if user_id == "2" else "2"
+    other_headers = {"Authorization": f"Bearer {create_access_token(other_id)}"}
+    before = client.get("/users/me", headers=headers).json()
+    other_before = client.get("/users/me", headers=other_headers).json()
+
+    result = client.patch("/users/me", headers=headers, json={"full_name": "  Morgan Lee  "})
+
+    assert result.status_code == 200
+    renamed = result.json()
+    assert renamed["full_name"] == "Morgan Lee"
+    for key in ("id", "email", "has_password", "google_connected", "created_at", "role"):
+        assert renamed[key] == before[key]
+    assert client.get("/users/me", headers=headers).json() == renamed
+    assert client.get("/users/me", headers=other_headers).json() == other_before
+
+
+@pytest.mark.parametrize("body", [
+    {},
+    {"full_name": "   "},
+    {"full_name": "A" * 151},
+    {"full_name": "A\x00B"},
+    {"full_name": "Valid Name", "email": "other@study-pilot-demo.org"},
+])
+def test_profile_rejects_invalid_or_uneditable_fields(account, body):
+    client, _ = account
+
+    assert client.patch("/users/me", json=body).status_code == 422
+    assert client.get("/users/me").json()["full_name"] == "Test Student"
+
+
+def test_profile_update_requires_authentication(account):
+    client, _ = account
+
+    assert client.patch("/users/me", headers={"Authorization": "Bearer invalid"},
+                        json={"full_name": "Another Name"}).status_code == 401
 
 def test_account_deletion_requires_current_password_and_preserves_data_on_failure(account):
     client, removed = account
@@ -106,22 +151,33 @@ def test_account_password_confirmation_is_rate_limited(account):
     ("Ab3!xyzQ" + "\u00e9" * 32, 201),  # 8 + 64 = 72 bytes
     ("Ab3!xyz" + "\u00e9" * 33, 422),   # 7 + 66 = 73 bytes
 ])
-def test_signup_enforces_password_rules(account, password, expected_status):
+def test_signup_enforces_password_rules(account, monkeypatch, password, expected_status):
     client, _ = account
 
     response = client.post("/users/register", json={
-        "email": "password-test@example.com",
+        "verification_token": request_signup_token(client, monkeypatch),
         "full_name": "Test Student",
         "password": password,
     })
 
     assert response.status_code == expected_status
 
-def test_signup_rejects_common_password(account):
+def request_signup_token(client, monkeypatch):
+    messages = []
+    monkeypatch.setattr("app.domains.auth.email_delivery.can_send", lambda: True)
+    monkeypatch.setattr("app.domains.auth.email_delivery.send_action",
+                        lambda _email, _purpose, token: messages.append(token))
+    assert client.post("/auth/register/start", json={
+        "email": "password-test@study-pilot-demo.org",
+    }).status_code == 202
+    return messages[0]
+
+
+def test_signup_rejects_common_password(account, monkeypatch):
     client, _ = account
 
     response = client.post("/users/register", json={
-        "email": "common-test@example.com",
+        "verification_token": request_signup_token(client, monkeypatch),
         "full_name": "Test Student",
         "password": "Password123!",
     })
@@ -148,7 +204,7 @@ def test_change_password_rejects_wrong_current_password(account):
 
 def test_change_password_rotates_sessions(account):
     client, _ = account
-    email = "student@example.com"
+    email = ACCOUNT_EMAIL
     new_password = "OrbitQuiz7!Moon"
 
     other_login = client.post("/auth/login", json={
@@ -186,7 +242,7 @@ def test_login_token_contains_session_version(account):
 
     client, _ = account
     response = client.post("/auth/login", json={
-        "email": "student@example.com",
+        "email": ACCOUNT_EMAIL,
         "password": PASSWORD,
     })
     assert response.status_code == 200
@@ -431,7 +487,7 @@ def test_google_link_finish_connects_existing_account(account, monkeypatch, sess
     monkeypatch.setattr(auth_module, "exchange_google_code", lambda *_args, **_kw: "fake-id-token")
     monkeypatch.setattr(
         auth_module, "verify_google_identity",
-        lambda *_args, **_kw: GoogleIdentity("linked-google-123", "student@example.com", "Google Student"),
+        lambda *_args, **_kw: GoogleIdentity("linked-google-123", ACCOUNT_EMAIL, "Google Student"),
     )
 
     verifier = "v" * 43

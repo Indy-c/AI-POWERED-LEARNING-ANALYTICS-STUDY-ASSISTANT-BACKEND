@@ -2,10 +2,18 @@ from google import genai
 import json
 
 from app.core.config import settings
+from app.domains.admin.telemetry import AIOperation, track_ai_call
 
 
 class GeminiNotConfigured(ValueError):
     pass
+
+
+def call_ai(operation: AIOperation, method, **kwargs):
+    if not settings.ai_telemetry_enabled:
+        return method(**kwargs)
+    with track_ai_call(operation):
+        return method(**kwargs)
 
 
 # Create a Gemini API client
@@ -61,7 +69,7 @@ Focus on:
 Study material:
 {_select_study_context(document_text)}
 """
-    response = client.models.generate_content(
+    response = call_ai("summary", client.models.generate_content,
         model=settings.gemini_model, 
         contents=prompt,
     )
@@ -120,7 +128,7 @@ Return only valid JSON in this exact format:
 Study material:
 {document_text[:12000]}
 """
-    response = client.models.generate_content(
+    response = call_ai("flashcards", client.models.generate_content,
         model=settings.gemini_model,
         contents=prompt,
     )   
@@ -151,7 +159,7 @@ Return only valid JSON in this exact format:
 Study material:
 {_select_study_context(document_text)}
 """
-        response = client.models.generate_content(
+        response = call_ai("quiz", client.models.generate_content,
             model=settings.gemini_model,
             contents=prompt,
     )

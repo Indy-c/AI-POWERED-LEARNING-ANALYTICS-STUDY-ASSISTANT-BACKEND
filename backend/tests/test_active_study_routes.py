@@ -1,0 +1,14 @@
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+
+def test_retired_study_features_are_not_exposed():
+    with TestClient(app) as client:
+        paths = client.get("/openapi.json").json()["paths"]
+        assert "/documents/{document_id}/tutor" not in paths
+        assert "/analytics/study/report" not in paths
+        assert "/analytics/study/report/export" not in paths
+        assert "/analytics/study" in paths
+        assert "/study/plan" in paths
+        assert "/reports" in paths

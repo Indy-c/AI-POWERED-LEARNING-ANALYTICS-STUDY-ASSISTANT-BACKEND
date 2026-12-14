@@ -32,7 +32,7 @@ def gemini(monkeypatch):
                 "objectives": ["Filter rows", "Filter groups", "Read group totals"],
                 "explanation": SOURCE,
                 "example": "Use HAVING COUNT(*) > 2 to keep groups with more than two rows.",
-                "sources": [{"page": 9, "quote": SOURCE}],
+                "source_ids": [2],
             }
         else:
             retry = "Previous question wording" in contents
@@ -82,7 +82,9 @@ def test_guided_learning_retry_and_dashboard(workspace, gemini):
 
     lesson = client.post(f"{part_path}/lesson")
     assert lesson.status_code == 200, lesson.text
-    assert "[Page 9]" in gemini[-1] and "[Page 10]" in gemini[-1] and "[Page 1]" not in gemini[-1]
+    assert "[Excerpt 1, Page 9]" in gemini[-1] and "[Excerpt 2, Page 10]" in gemini[-1]
+    assert ", Page 1]" not in gemini[-1]
+    assert lesson.json()["lesson"]["sources"] == [{"page": 10, "quote": SOURCE}]
     assert client.post(f"{part_path}/lesson").json() == lesson.json()
     assert len(gemini) == 1
     quiz_response = client.post(f"{part_path}/practice", json={"retry": False})
@@ -117,6 +119,9 @@ def test_guided_learning_retry_and_dashboard(workspace, gemini):
     assert pre_retry["next_action"]["kind"] == "review"
     assert pre_retry["next_action"]["section_id"] == section["id"]
     assert pre_retry["review_progress"] == {"resolved": 0, "needs_review": 1}
+    focus = client.get("/study/plan", params={"document_id": outline["document_id"]}).json()["actions"]
+    assert focus[0]["kind"] == "review"
+    assert focus[0]["missed_topics"] == ["Filter rows"]
     assert [(row["part_id"], row["missed_concepts"]) for row in pre_retry["review_targets"]] == [(part_id, 1)]
     retry = client.post(f"{part_path}/practice", json={"retry": True}).json()["quiz"]
     assert retry["id"] != quiz["id"] and retry["kind"] == "retry"
@@ -132,6 +137,8 @@ def test_guided_learning_retry_and_dashboard(workspace, gemini):
     data = client.get("/analytics/study?timezone=Asia%2FBangkok").json()
     assert data["review_progress"] == {"resolved": 1, "needs_review": 0}
     assert data["review_targets"] == []
+    focus = client.get("/study/plan", params={"document_id": outline["document_id"]}).json()["actions"]
+    assert all(action["kind"] != "review" for action in focus)
     assert client.get("/analytics/study", params={"document_id": outline["document_id"]}).json()[
         "review_progress"
     ] == data["review_progress"]
@@ -153,7 +160,7 @@ def test_rejects_invented_source_and_preserves_outline(workspace, gemini, monkey
         "objectives": ["Rows", "Groups", "Totals"],
         "explanation": "Filters",
         "example": "Use a query",
-        "sources": [{"page": 1, "quote": SOURCE}],
+        "source_ids": [1, 99],
     }
     model = SimpleNamespace(generate_content=lambda **_: SimpleNamespace(text=json.dumps(fake_lesson)))
     monkeypatch.setattr("app.domains.study.generation.get_gemini_client", lambda: SimpleNamespace(models=model))
@@ -189,10 +196,10 @@ def test_practice_uses_exact_pdf_excerpts_for_selected_source_ids(monkeypatch):
 
 
 def test_practice_excerpts_keep_all_readable_content_on_the_right_page():
-    from app.domains.study.generation import _practice_sources
+    from app.domains.study.generation import _excerpt_sources
 
     text = " ".join(f"Column_{index}" for index in range(100)) + "\n\nLast line."
-    sources = _practice_sources([{"page": 8, "text": ""}, {"page": 9, "text": text}])
+    sources = _excerpt_sources([{"page": 8, "text": ""}, {"page": 9, "text": text}])
     assert list(sources) == list(range(1, len(sources) + 1))
     assert len(sources) > 1
     assert all(source.page == 9 and 8 <= len(source.quote) <= 360 for source in sources.values())
