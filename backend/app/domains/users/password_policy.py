@@ -3,6 +3,8 @@ from functools import cache
 import gzip
 from pathlib import Path
 
+from fastapi import HTTPException
+
 # Password policy validation function
 def password_policy_error(password: str) -> str | None:
     if len(password) < 8:
@@ -32,3 +34,12 @@ def load_common_passwords() -> frozenset[str]:
 
 def is_common_password(password: str) -> bool:
     return password.casefold() in load_common_passwords()
+
+
+def require_new_password(password: str) -> None:
+    error = password_policy_error(password)
+    if error:
+        raise HTTPException(422, detail={"code": "weak_password", "message": error})
+    if is_common_password(password):
+        raise HTTPException(422, detail={"code": "common_password",
+                                         "message": "That password is too common. Choose a different one."})

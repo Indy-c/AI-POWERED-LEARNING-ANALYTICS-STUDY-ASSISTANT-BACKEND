@@ -70,10 +70,17 @@ def prepare(client):
     return path, outline, section, response.json()["parts"][0]["id"]
 
 
-def test_guided_learning_retry_and_dashboard(workspace, gemini):
+def test_guided_learning_retry_and_dashboard(workspace, gemini, monkeypatch):
     client, _ = workspace
     path, outline, section, part_id = prepare(client)
     assert not gemini
+    monkeypatch.setattr("app.domains.tutor.generation.answer_question",
+                        lambda _question, _recent, excerpts: ("HAVING filters groups.", excerpts[:1]))
+    tutor_path = f"/documents/{outline['document_id']}/tutor"
+    turn = client.post(tutor_path, json={"question": "How does HAVING filter groups?"})
+    assert turn.status_code == 201, turn.text
+    assert turn.json()["sources"][0]["quote"] == SOURCE
+    assert client.get(tutor_path).json()["turns"][0]["id"] == turn.json()["id"]
     part_path = f"/study/parts/{part_id}"
     stranger = {"X-Test-User": "2"}
     assert client.get(path, headers=stranger).status_code == 404
@@ -117,6 +124,9 @@ def test_guided_learning_retry_and_dashboard(workspace, gemini):
     assert pre_retry["next_action"]["kind"] == "review"
     assert pre_retry["next_action"]["section_id"] == section["id"]
     assert pre_retry["review_progress"] == {"resolved": 0, "needs_review": 1}
+    focus = client.get("/study/plan", params={"document_id": outline["document_id"]}).json()["actions"]
+    assert focus[0]["kind"] == "review"
+    assert focus[0]["missed_topics"] == ["Filter rows"]
     assert [(row["part_id"], row["missed_concepts"]) for row in pre_retry["review_targets"]] == [(part_id, 1)]
     retry = client.post(f"{part_path}/practice", json={"retry": True}).json()["quiz"]
     assert retry["id"] != quiz["id"] and retry["kind"] == "retry"
@@ -132,6 +142,8 @@ def test_guided_learning_retry_and_dashboard(workspace, gemini):
     data = client.get("/analytics/study?timezone=Asia%2FBangkok").json()
     assert data["review_progress"] == {"resolved": 1, "needs_review": 0}
     assert data["review_targets"] == []
+    focus = client.get("/study/plan", params={"document_id": outline["document_id"]}).json()["actions"]
+    assert all(action["kind"] != "review" for action in focus)
     assert client.get("/analytics/study", params={"document_id": outline["document_id"]}).json()[
         "review_progress"
     ] == data["review_progress"]

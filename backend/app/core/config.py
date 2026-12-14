@@ -16,6 +16,18 @@ class Settings(BaseSettings):
     google_oauth_client_secret: SecretStr | None = None
     google_oauth_redirect_uri: str | None = None
     google_auth_frontend_origin: str | None = None
+    password_email_enabled: bool = False
+    brevo_api_key: SecretStr | None = None
+    email_sender: str | None = None
+    email_frontend_origin: str | None = None
+    account_reset_maintenance: bool = False
+    account_reset_project_ref: str | None = None
+    account_reset_bucket: str | None = None
+    account_reset_api_origin: str | None = None
+    ai_telemetry_enabled: bool = True
+    frontend_cors_origins: list[str] = [
+        "http://localhost:5173", "http://127.0.0.1:5173", "https://studypilot-ai-8ax3.onrender.com",
+    ]
 
     @property
     def google_auth_enabled(self) -> bool:

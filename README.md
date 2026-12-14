@@ -144,6 +144,49 @@ Enable it once after cloning:
 git config core.hooksPath .githooks
 ```
 
+## Verified Email and First Launch
+
+Password signups start by email; the registration API no longer accepts a password-only request.
+Google remains available independently. The Render backend needs `PASSWORD_EMAIL_ENABLED=true`,
+`BREVO_API_KEY`, `EMAIL_SENDER` (a verified Brevo sender), and `EMAIL_FRONTEND_ORIGIN` (the exact
+frontend origin). Use the Brevo transactional HTTPS API, enable link delivery with tracking
+disabled, and verify signup and recovery in two real mail providers before opening password
+signup. For local automated tests, the email transport is mocked. Never reuse hosted credentials
+in local test settings.
+Keep `VITE_GUIDED_STUDY_ENABLED=true` on the deployed frontend for guided study links. For local
+previews on another port, set `FRONTEND_CORS_ORIGINS` on the API to a JSON list of exact origins.
+
+The account reset is a separate, approval-gated operation, not an Alembic migration or a deployment
+step. Explicitly allowlist the disposable target on Render and in the operator shell with
+`ACCOUNT_RESET_PROJECT_REF`, `ACCOUNT_RESET_BUCKET`, and `ACCOUNT_RESET_MAINTENANCE=true`. Set
+`ACCOUNT_RESET_API_ORIGIN` in the operator shell to the matching HTTPS Render backend origin.
+Quiesce the deployed development API and confirm it returns 503 for sign-in and other protected
+requests while `/healthz` stays healthy and returns the target marker. The reset command checks
+that marker before deleting. Confirm the database and Supabase URL point to the intended
+development project and that the bucket is the one referenced by its documents.
+
+From `backend/`, using the *intended hosted environment configuration* in a trusted operator
+shell, create a read-only preview:
+
+```powershell
+python -m app.shared.account_reset --project-ref "<development-project-ref>" --bucket "<development-bucket>"
+```
+
+Before execution, take an access-controlled PostgreSQL dump and separately back up the owned
+objects in the listed bucket (database dumps don't contain the PDF bytes). Validate the database
+backup by restoring a disposable copy and verify the object backup against its object inventory.
+Stop if the preview reports unscoped document paths or if any backup or environment check fails.
+Have the operator approve the exact preview and its confirmation hash. Only then rerun with
+`--execute --confirm "<approved-preview-hash>" --backup-reference "<verified-backup-reference>"`.
+Don't truncate tables or restart ID sequences. If any deletion fails, keep maintenance enabled,
+preserve the backup, and reconcile the partial result before proceeding. Check that the post-reset
+preview is empty and that old sessions no longer authenticate before opening registration.
+
+To bootstrap administration, create a fresh account through verified email signup, confirm the
+intended administrator's identity, then change only that active account's `role` to `admin`
+through the trusted database operator console. There's no public role-management endpoint.
+See [admin operations](docs/admin-operations.md) for the verification and promotion steps.
+
 ## Development Status
 
 Completed backend features:
@@ -153,7 +196,7 @@ Completed backend features:
 - Render deployment
 - Supabase Postgres integration
 - Supabase Storage integration
-- JWT registration and login
+- Verified email registration and password recovery; JWT and Google sign-in
 - Protected user profile route
 - PDF upload and document management
 - Document delete endpoint
@@ -164,14 +207,15 @@ Completed backend features:
 - Saved quiz attempts and scoring
 - Analytics dashboard endpoint
 - Basic and Gemini-ready study roadmap endpoint
+- Personalized Study Plan from practice outcomes
+- Private PDF tutor conversations with page citations
+- Activity reports and attempt-level CSV exports
+- Administrator account operations and consent-based content reports
 - CORS middleware for local frontend integration
 - Rate limiting for selected endpoints
 - GitHub Actions backend test workflow
 
 Possible next backend features:
 
-- Add deployed frontend URL to CORS when frontend is deployed
-- Real Gemini-powered flashcards and quizzes with stronger JSON handling
-- Weak topic detection
 - Signed private PDF download URLs
 - More API integration tests

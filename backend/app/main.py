@@ -21,8 +21,12 @@ from app.domains.flashcards.router import router as flashcards_router
 from app.domains.analytics.router import router as analytics_router
 from app.domains.roadmap.router import router as roadmap_router
 from app.domains.study.router import router as study_router
+from app.domains.study.planning import router as planning_router
+from app.domains.tutor.router import router as tutor_router
+from app.domains.admin.router import router as admin_router
 from app.core.rate_limit import limiter
 from app.core.access_logging import RedactGoogleCallbackQuery
+from app.shared.account_reset import approved_maintenance_target
 
 app = FastAPI(title = settings.app_name, description = "API for AI Learning Assistant", version = "1.0.0")
 logger = logging.getLogger(__name__)
@@ -68,6 +72,10 @@ async def handle_request_validation_error(
 
     if route_path in {
         "/users/register",
+        "/auth/login",
+        "/auth/register/start",
+        "/auth/password/reset/start",
+        "/auth/password/reset/finish",
         "/users/me/password",
         "/users/me/google/start",
         "/users/me/google/finish",
@@ -93,16 +101,19 @@ def handle_rate_limit(request: Request, exc: RateLimitExceeded) -> JSONResponse:
     headers = {key: value for key, value in response.headers.items() if key != "content-length"}
     return JSONResponse(content=content, status_code=response.status_code, headers=headers)
 
-allowed_origins = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "https://studypilot-ai-8ax3.onrender.com",
-]
+
+@app.middleware("http")
+async def account_reset_gate(request: Request, call_next):
+    if (settings.account_reset_maintenance and request.method != "OPTIONS"
+            and request.url.path not in {"/healthz", "/"}):
+        return JSONResponse(status_code=503, content={"detail": "StudyPilot is undergoing maintenance."})
+    return await call_next(request)
+
 
 # Allow frontend apps to call this API from a browser
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_origins,
+    allow_origins=[origin for origin in settings.frontend_cors_origins if origin != "*"],
     allow_credentials = True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -119,7 +130,8 @@ def health_check(request: Request):
 
 @app.get("/healthz")
 def render_health_check():
-    return {"status": "healthy"}
+    target = approved_maintenance_target()
+    return {"status": "healthy", **({"account_reset_target": target} if target else {})}
 
 # Register domain routers
 app.include_router(users_router)
@@ -138,3 +150,6 @@ app.include_router(analytics_router)
 # Register roadmap routes
 app.include_router(roadmap_router)
 app.include_router(study_router)
+app.include_router(planning_router)
+app.include_router(tutor_router)
+app.include_router(admin_router)

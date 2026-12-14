@@ -8,7 +8,7 @@ from google.genai.types import GenerateContentConfig, HttpOptions, HttpRetryOpti
 from pydantic import BaseModel, ValidationError
 
 from app.core.config import settings
-from app.domains.ai_generation.service import get_gemini_client
+from app.domains.ai_generation.service import call_ai, get_gemini_client
 from app.domains.study.schemas import LessonDraft, MAX_SOURCE_QUOTE_LENGTH, QuizDraft, SourceRef
 
 
@@ -63,7 +63,8 @@ def split_source(pages: list[SourcePage]) -> list[list[SourcePage]]:
     parts = []
     while pending:
         candidate = pending.pop()
-        count = client.models.count_tokens(model=settings.gemini_model, contents=_source_text(candidate))
+        count = call_ai("study_outline", client.models.count_tokens,
+                        model=settings.gemini_model, contents=_source_text(candidate))
         if count.total_tokens is None:
             raise StudyGenerationError("token_count")
         if count.total_tokens <= SOURCE_TOKEN_BUDGET:
@@ -88,7 +89,7 @@ def _generate(prompt: str, schema: type[DraftT]) -> DraftT:
     started = monotonic()
     try:
         client = get_gemini_client()
-        response = client.models.generate_content(
+        response = call_ai("study_lesson" if schema is LessonDraft else "study_quiz", client.models.generate_content,
             model=settings.gemini_model,
             contents=prompt,
             config=GenerateContentConfig(

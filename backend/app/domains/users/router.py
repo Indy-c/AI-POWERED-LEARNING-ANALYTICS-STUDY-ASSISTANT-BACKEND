@@ -1,4 +1,7 @@
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Request, Depends, HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -8,7 +11,8 @@ from app.core.security import create_access_token, verify_password
 from app.domains.users.schemas import AccountDeletionRequest, UserCreate, UserRead, PasswordChangeRequest
 from app.domains.users.service import get_user_by_email, create_user, delete_current_user_account, update_user_password
 from app.domains.users.model import User
-from app.domains.users.password_policy import password_policy_error, is_common_password
+from app.domains.users.password_policy import require_new_password
+from app.domains.auth.email_actions import RegistrationFinish, claim_action, invalid_link
 from app.domains.auth.schemas import (
     GoogleAccountStartRequest,
     GoogleAuthStartResponse,
@@ -22,37 +26,23 @@ from app.domains.auth.google_service import start_google_account_action, GoogleA
 # Routes for user account management
 router = APIRouter(prefix="/users", tags=["Users"])
 
-# Helper function to enforce password policy
-def _require_new_password(password: str) -> None:
-    password_error = password_policy_error(password)
-    if password_error:
-        raise HTTPException(
-            status_code=422,
-            detail={"code": "weak_password", "message": password_error},
-        )
-
-    if is_common_password(password):
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "code": "common_password",
-                "message": "That password is too common. Choose a different one.",
-            },
-        )
-
 # Register a new user account
 @router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED)
 @limiter.limit("5/minute")  # Example: limit to 5 registration attempts per minute per IP
-def register_user(request: Request, user_data: UserCreate, db: Session = Depends(get_db)):
-    # Check if the email is already registered
-    existing_user = get_user_by_email(db, user_data.email)
-    if existing_user:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Email is already registered",
+def register_user(request: Request, registration: RegistrationFinish, db: Session = Depends(get_db)):
+    password = registration.password.get_secret_value()
+    require_new_password(password)
+    action = claim_action(db, registration.verification_token.get_secret_value(), "register")
+    if get_user_by_email(db, action.delivery_email) is not None:
+        raise invalid_link()
+    try:
+        return create_user(
+            db, UserCreate(email=action.delivery_email, full_name=registration.full_name, password=password),
+            verified_at=datetime.now(UTC),
         )
-    _require_new_password(user_data.password)
-    return create_user(db, user_data)
+    except IntegrityError:
+        db.rollback()
+        raise invalid_link() from None
 
 # Get the current user's profile
 @router.get("/me", response_model=UserRead)
@@ -112,7 +102,7 @@ def change_password(
         )
 
     new_password = change.new_password.get_secret_value()
-    _require_new_password(new_password)
+    require_new_password(new_password)
     if new_password == password:
         raise HTTPException(
             status_code=422,
