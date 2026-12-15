@@ -31,7 +31,7 @@ def test_study_migration_round_trip(tmp_path, monkeypatch):
     try:
         command.upgrade(config, PREVIOUS_HEAD)
         original_tables = set(sa.inspect(engine).get_table_names())
-        command.upgrade(config, "head")
+        command.upgrade(config, "e6af9e0cd31b")
         inspector = sa.inspect(engine)
         assert set(inspector.get_table_names()) == original_tables | STUDY_TABLES
         for table, column in (
@@ -125,7 +125,7 @@ def test_study_migration_round_trip(tmp_path, monkeypatch):
         assert set(sa.inspect(engine).get_table_names()) == original_tables
         with engine.connect() as connection:
             assert connection.scalar(sa.select(users.c.id)) == 1
-        command.upgrade(config, "head")
+        command.upgrade(config, "e6af9e0cd31b")
         assert set(sa.inspect(engine).get_table_names()) == original_tables | STUDY_TABLES
     finally:
         engine.dispose()

@@ -7,10 +7,11 @@ from app.core.rate_limit import limiter
 from app.domains.ai_generation.service import GeminiNotConfigured
 from app.domains.auth.dependencies import get_current_user
 from app.domains.study import service
-from app.domains.study.analytics import read_analytics
+from app.domains.study.analytics import read_analytics, read_attempt_history
 from app.domains.study.generation import StudyGenerationError
 from app.domains.study.schemas import (
-    Feedback, Outline, OutlineEdit, PartRead, PracticeRequest, QuizSubmission, SectionRead, StudyAnalytics,
+    Feedback, Outline, OutlineEdit, PartRead, PracticeRequest, QuizKind, QuizSubmission, SectionRead, StudyAnalytics,
+    StudyAttemptPage,
 )
 from app.domains.users.model import User
 
@@ -93,6 +94,16 @@ def submit_practice(
     db: Session = Depends(get_db), user: User = Depends(get_current_user),
 ):
     return service.submit_practice(db, quiz_id, user.id, submission)
+
+
+@router.get("/study/attempts", response_model=StudyAttemptPage)
+def get_attempt_history(
+    document_id: int | None = Query(None, ge=1),
+    kind: QuizKind | None = Query(None),
+    cursor: int | None = Query(None, ge=1),
+    db: Session = Depends(get_db), user: User = Depends(get_current_user),
+):
+    return read_attempt_history(db, user.id, document_id, kind, cursor)
 
 
 @router.get("/analytics/study", response_model=StudyAnalytics)

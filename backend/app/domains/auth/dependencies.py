@@ -28,9 +28,22 @@ def get_current_user(
         user_id: str = payload.get("sub")
     except JWTError as exc: 
         raise credential_exception from exc
-    if user_id is None:
+    if not isinstance(user_id, str) or not user_id.isascii() or not user_id.isdigit() or len(user_id) > 18:
         raise credential_exception
+    # Check if the session version in the token matches the user's current session version
+    token_version = payload.get("session_version", 0)
+
+    if type(token_version) is not int or token_version < 0:
+        raise credential_exception
+
     user = db.get(User, int(user_id))
-    if user is None:
+    if user is None or not user.is_active or user.session_version != token_version:
         raise credential_exception
+
+    return user
+
+
+def require_student(user: User = Depends(get_current_user)) -> User:
+    if user.role != "student" or not user.is_active:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Student access required.")
     return user

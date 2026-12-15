@@ -3,7 +3,7 @@ import json
 from google import genai
 
 from app.core.config import settings
-from app.domains.ai_generation.service import GeminiNotConfigured
+from app.domains.ai_generation.service import GeminiNotConfigured, call_ai
 
 from app.domains.roadmap.schemas import RoadmapStep
 
@@ -58,7 +58,7 @@ def generate_gemini_roadmap(document_text: str) -> list[RoadmapStep]:
     """
     
     client = genai.Client(api_key=settings.gemini_api_key)
-    response = client.models.generate_content(
+    response = call_ai("roadmap", client.models.generate_content,
         model=settings.gemini_model,
         contents = prompt,
     )
