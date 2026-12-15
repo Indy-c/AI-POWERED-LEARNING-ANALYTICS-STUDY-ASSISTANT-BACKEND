@@ -1,219 +1,110 @@
-# AI-Powered Learning Analytics & Personalized Study Assistant Backend
+# StudyPilot | Backend API
 
-Backend API for an AI-powered learning platform that supports PDF study material processing, AI-generated learning resources, quizzes, flashcards, analytics, and personalized study recommendations.
+[Live application](https://studypilot-ai-8ax3.onrender.com/) | [Interactive API reference](https://studypilot-mamn.onrender.com/docs) | [Frontend repository](https://github.com/itssugabooo-stack/AI-Study-Assistant-Platform-with-Learning-Analytics-Dashboard-Frontend) | [Local setup](#local-setup) | [Admin operations](docs/admin-operations.md)
 
-## Tech Stack
+StudyPilot helps students decide what to study next from their own PDFs. This FastAPI service turns a document into page-linked lessons, records practice attempts and recommends sections to revisit.
 
-- Python
-- FastAPI
-- PostgreSQL
-- SQLAlchemy
-- Alembic
-- JWT Authentication
-- bcrypt Password Hashing
-- SlowAPI Rate Limiting
-- Pytest
-- PyMuPDF
-- Supabase Postgres
-- Supabase Storage
-- Gemini AI API
-- LangChain
-- Docker
-- Render
-- GitHub Actions
+A student who misses a question about outer joins can check the explanation against the source page and try a different scenario. StudyPilot saves both attempts, so the student can see which concepts they recovered without losing their original result.
 
-## Local Development
+## Architecture
 
-Create local environment files from the examples:
-
-```bash
-copy .env.example .env
-copy backend\.env.example backend\.env
+```mermaid
+flowchart LR
+    Web["StudyPilot web app"] --> API["FastAPI"]
+    API -->|Accounts, lessons, attempts| DB[("PostgreSQL")]
+    API -->|Private PDFs| Files["Supabase Storage"]
+    API -->|Study material| AI["Gemini"]
+    API -->|Sign-in| Google["Google OAuth"]
+    API -->|Verification and recovery| Mail["Brevo"]
 ```
 
-Local Docker uses:
+The API uses Python 3.11, SQLAlchemy, Alembic and PyMuPDF. It checks the current account and role in PostgreSQL on protected requests. Students can access their own learning materials. Administrators manage account access and see platform metrics, not private PDFs or individual answers.
 
-- FastAPI backend container
-- local PostgreSQL container
-- Supabase Storage bucket, usually `documents-dev`
+## How guided study works
 
-Start the backend and local PostgreSQL:
+| Stage | API entry points | Behavior |
+| --- | --- | --- |
+| Upload | `POST /documents/upload` | Store the original PDF and extract selectable text automatically. |
+| Outline | `POST /documents/{id}/study/prepare` | Build an editable outline from page ranges, using bookmarks or printed headings where available. |
+| Lesson | `POST /study/sections/{id}/prepare`, `POST /study/parts/{id}/lesson` | Prepare the selected section and generate a lesson with objectives and page references. |
+| Practice | `POST /study/parts/{id}/practice`, `POST /study/quizzes/{id}/submit` | Save the score and feedback, then target missed concepts on retries. |
+| Progress | `GET /analytics/study`, `GET /study/attempts` | Return review priorities, section progress and attempt history. |
 
-```bash
-docker compose up --build
-```
+**Document limits:** Uploads support unlocked PDFs up to 10 MiB. Guided study accepts up to 300 pages and 1 million extracted characters. Short PDFs stay together. Longer documents without reliable headings fall back to page ranges. Image-only scans need text recognition before upload.
 
-API documentation:
+**Generation:** Guided lessons and practice require Gemini. Saved material can be reopened without generating it again. Whole-document summaries, flashcards, quizzes and roadmaps are separate tools and can use a basic fallback.
 
-```text
-http://127.0.0.1:8000/docs
-```
+## Local setup
 
-Health check:
+Use Docker with Compose v2. Run these commands from the repository root. Compose runs FastAPI on port `8000` and PostgreSQL 16 on host port `5434`. PDF storage still uses Supabase, so use a separate development bucket.
 
-```text
-http://127.0.0.1:8000/healthz
-```
+### 1. Configure the backend
 
-AI features use a basic fallback unless `GEMINI_API_KEY` is set.
-
-Environment files:
-
-- `.env` is used by Docker Compose from the project root.
-- `backend/.env` is used when running backend commands directly from the `backend` folder.
-- Real `.env` files are private and must not be committed.
-
-Run database migrations from the backend folder:
-
-```bash
-cd backend
-python -m alembic upgrade head
-```
-
-## Deployment
-
-For the study materials update, apply Alembic revision `d1e4bc693fac` (or run
-`python -m alembic upgrade head` from `backend`) before deploying the backend,
-then deploy the updated frontend. This migration adds nullable columns and
-preserves existing documents and quizzes.
-
-Current deployment shape:
-
-- Render Web Service deploys the FastAPI backend from the `development` branch.
-- Supabase Postgres stores application data.
-- Supabase Storage stores uploaded PDF files.
-
-Required Render environment variables:
-
-```env
-DATABASE_URL=postgresql+psycopg://...
-JWT_SECRET_KEY=change-this-to-a-long-secret
-JWT_ALGORITHM=HS256
-ACCESS_TOKEN_EXPIRE_MINUTES=30
-SUPABASE_URL=https://your-project-id.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
-SUPABASE_STORAGE_BUCKET=documents
-GEMINI_API_KEY=
-```
-
-Deployed API documentation:
-
-```text
-https://studypilot-mamn.onrender.com/docs
-```
-
-Deployed health check:
-
-```text
-https://studypilot-mamn.onrender.com/healthz
-```
-
-## Testing
-
-Run backend tests from the `backend` folder:
-
-```bash
-cd backend
-python -m pytest -v
-```
-
-## Guided Study
-
-Guided study keeps page-linked outlines, lessons, quizzes, and attempts separate
-from the original document tools. It prepares the original PDF on first use and
-generates only the lesson or practice selected by the student. Guided practice
-needs a configured Gemini API key; notes and scores already saved can be reopened
-without generating again.
-
-Roll out the backend first: apply `alembic upgrade head` from the backend folder,
-then smoke-test `/documents/{id}/study` and `/analytics/study`. Deploy the frontend
-with `VITE_GUIDED_STUDY_ENABLED=true` only after those routes are available. Leave
-the flag off to keep the existing dashboard and default study tools.
-
-Guided preparation accepts text-based PDFs up to 300 pages and 1 million extracted
-characters, in addition to the existing upload limit. Oversized or scanned files
-are reported without silently sampling their contents.
-
-### Git Pre-Push Hook
-
-This project includes a pre-push hook that runs backend tests before pushing.
-
-Enable it once after cloning:
-
-```bash
-git config core.hooksPath .githooks
-```
-
-## Verified Email and First Launch
-
-Password signups start by email; the registration API no longer accepts a password-only request.
-Google remains available independently. The Render backend needs `PASSWORD_EMAIL_ENABLED=true`,
-`BREVO_API_KEY`, `EMAIL_SENDER` (a verified Brevo sender), and `EMAIL_FRONTEND_ORIGIN` (the exact
-frontend origin). Use the Brevo transactional HTTPS API, enable link delivery with tracking
-disabled, and verify signup and recovery in two real mail providers before opening password
-signup. For local automated tests, the email transport is mocked. Never reuse hosted credentials
-in local test settings.
-Keep `VITE_GUIDED_STUDY_ENABLED=true` on the deployed frontend for guided study links. For local
-previews on another port, set `FRONTEND_CORS_ORIGINS` on the API to a JSON list of exact origins.
-
-The account reset is a separate, approval-gated operation, not an Alembic migration or a deployment
-step. Explicitly allowlist the disposable target on Render and in the operator shell with
-`ACCOUNT_RESET_PROJECT_REF`, `ACCOUNT_RESET_BUCKET`, and `ACCOUNT_RESET_MAINTENANCE=true`. Set
-`ACCOUNT_RESET_API_ORIGIN` in the operator shell to the matching HTTPS Render backend origin.
-Quiesce the deployed development API and confirm it returns 503 for sign-in and other protected
-requests while `/healthz` stays healthy and returns the target marker. The reset command checks
-that marker before deleting. Confirm the database and Supabase URL point to the intended
-development project and that the bucket is the one referenced by its documents.
-
-From `backend/`, using the *intended hosted environment configuration* in a trusted operator
-shell, create a read-only preview:
+In PowerShell, create the root environment file only if it does not already exist:
 
 ```powershell
-python -m app.shared.account_reset --project-ref "<development-project-ref>" --bucket "<development-bucket>"
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-Before execution, take an access-controlled PostgreSQL dump and separately back up the owned
-objects in the listed bucket (database dumps don't contain the PDF bytes). Validate the database
-backup by restoring a disposable copy and verify the object backup against its object inventory.
-Stop if the preview reports unscoped document paths or if any backup or environment check fails.
-Have the operator approve the exact preview and its confirmation hash. Only then rerun with
-`--execute --confirm "<approved-preview-hash>" --backup-reference "<verified-backup-reference>"`.
-Don't truncate tables or restart ID sequences. If any deletion fails, keep maintenance enabled,
-preserve the backup, and reconcile the partial result before proceeding. Check that the post-reset
-preview is empty and that old sessions no longer authenticate before opening registration.
+Edit `.env` using the [Compose example](.env.example). Replace the sample `JWT_SECRET_KEY` with a unique secret. Set `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` and `SUPABASE_STORAGE_BUCKET` for a private development bucket, and set `GEMINI_API_KEY` for guided generation.
 
-To bootstrap administration, create a fresh account through verified email signup, confirm the
-intended administrator's identity, then change only that active account's `role` to `admin`
-through the trusted database operator console. There's no public role-management endpoint.
-See [admin operations](docs/admin-operations.md) for the verification and promotion steps.
+Add at least one sign-in method to the same file for a new installation. The two methods work independently.
 
-## Development Status
+| Method | Settings |
+| --- | --- |
+| Email and password | Set `PASSWORD_EMAIL_ENABLED=true`, `BREVO_API_KEY`, `EMAIL_SENDER` (a verified Brevo sender) and `EMAIL_FRONTEND_ORIGIN=http://localhost:5173`. |
+| Google | Set `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_REDIRECT_URI=http://localhost:8000/auth/google/callback` and `GOOGLE_AUTH_FRONTEND_ORIGIN=http://localhost:5173`. Register that exact callback URI with Google. |
 
-Completed backend features:
+Keep service credentials on the server. Do not commit environment files. Compose supplies its own database URL. If running Python directly from `backend/` instead, use [backend/.env.example](backend/.env.example) as the template for `backend/.env`.
 
-- FastAPI project structure
-- Docker and PostgreSQL setup
-- Render deployment
-- Supabase Postgres integration
-- Supabase Storage integration
-- Verified email registration and password recovery; JWT and Google sign-in
-- Protected user profile route
-- PDF upload and document management
-- Document delete endpoint
-- Automatic PDF text extraction on upload with PyMuPDF
-- Alembic database migrations
-- Saved summaries, generated flashcards, quizzes, and roadmaps per document
-- Saved flashcards and flashcard delete endpoint
-- Saved quiz attempts and scoring
-- Analytics dashboard endpoint
-- Basic and Gemini-ready study roadmap endpoint
-- Personalized Study Plan from practice outcomes
-- Administrator student controls, account activity log, daily platform analytics and AI performance metrics
-- CORS middleware for local frontend integration
-- Rate limiting for selected endpoints
-- GitHub Actions backend test workflow
+### 2. Start the local database
 
-Possible next backend features:
+```sh
+docker compose up -d db
+docker compose exec db pg_isready -U postgres -d learning_assistant
+```
 
-- Signed private PDF download URLs
-- More API integration tests
+Wait for `accepting connections` before continuing. The next commands apply migrations to the local Compose database and start the API.
+
+```sh
+docker compose build backend
+docker compose run --rm --no-deps backend python -m alembic upgrade head
+docker compose up -d backend
+```
+
+### 3. Connect the frontend
+
+Open the local [health check](http://localhost:8000/healthz) and [API reference](http://localhost:8000/docs). Check [email availability](http://localhost:8000/auth/password-email/config) or [Google availability](http://localhost:8000/auth/google/config) for the method you configured. Then start the [frontend on port 5173](https://github.com/itssugabooo-stack/AI-Study-Assistant-Platform-with-Learning-Analytics-Dashboard-Frontend#local-setup).
+
+## Accounts and administration
+
+Public registration creates students. Password registration starts with an inbox verification link. Google sign-in can also be connected later from Account. Both workspaces use `GET /users/me` to restore a session.
+
+- **Access:** Only a trusted operator can [bootstrap an administrator](docs/admin-operations.md#bootstrap-an-administrator). Deactivating a student invalidates existing sessions without deleting their work.
+- **Analytics:** Enabled accounts and active learners are different counts. A learner is active if they submitted a quiz or guided practice attempt in the selected period. Administrator activity is excluded from student learning metrics.
+- **Monitoring:** `GET /admin/health` checks the API and database. Storage, Gemini and Brevo use observed requests from the last 24 hours. Unknown means no recent evidence. The health page does not generate content or send test email.
+- **Storage:** [PDF storage metrics](docs/admin-operations.md#pdf-storage) use measured bytes. Set `PDF_STORAGE_QUOTA_BYTES` only when a verified budget is available.
+
+## Development checks
+
+The [CI workflow](.github/workflows/backend-tests.yml) uses Python 3.11 and an isolated SQLite database. From the repository root in PowerShell, with a virtual environment active and no production credentials loaded:
+
+```powershell
+cd backend
+python -m pip install -r requirements.txt
+$env:DATABASE_URL = "sqlite:///./test.db"
+$env:JWT_SECRET_KEY = "test-only-secret"
+python -m pytest -q
+```
+
+To enable the optional [pre-push test hook](.githooks/pre-push), run `git config core.hooksPath .githooks` from the repository root.
+
+## Deployment notes
+
+Render runs the API from `development`. The hosted environment uses Supabase Postgres for application data and Supabase Storage for PDF files. The public [health endpoint](https://studypilot-mamn.onrender.com/healthz) checks API availability, not provider health.
+
+- Review the [upgrade notes](docs/admin-operations.md#upgrade) before migrating an existing database. Back up the database and PDF objects separately. Apply the Alembic chain to the intended database before deploying the matching backend and frontend.
+- Set `DATABASE_URL` and server credentials on the backend. Replace localhost origins and the Google callback with the deployed HTTPS addresses. Use the real web app origin for email links. Disable email link tracking and verify signup and recovery before enabling public registration.
+- Build the matching frontend with `VITE_GUIDED_STUDY_ENABLED=true`.
+
+An [account reset](docs/account-reset.md) is a destructive operation for a disposable development environment only. It is never part of setup, migration or deployment.
