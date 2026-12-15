@@ -18,7 +18,49 @@ flowchart LR
     API -->|Verification and recovery| Mail["Brevo"]
 ```
 
-The API uses Python 3.11, SQLAlchemy, Alembic and PyMuPDF. It checks the current account and role in PostgreSQL on protected requests. Students can access their own learning materials. Administrators manage account access and see platform metrics, not private PDFs or individual answers.
+The API checks the current account and role in PostgreSQL on protected requests. Students can access their own learning materials. Administrators manage account access and see platform metrics, not private PDFs or individual answers.
+
+## Tech Stack
+
+### Backend
+
+- Python (3.11 in Docker and CI)
+- FastAPI
+- Uvicorn
+- Pydantic
+
+### Database & Storage
+
+- PostgreSQL (Supabase in production)
+- SQLAlchemy ORM
+- Alembic migrations
+- Psycopg
+- Supabase Storage
+
+### Authentication & Security
+
+- JWT authentication (python-jose)
+- Google OAuth 2.0 / OpenID Connect
+- bcrypt password hashing
+- SlowAPI rate limiting
+
+### AI & Document Processing
+
+- Google Gemini API (Google Gen AI SDK)
+- PyMuPDF
+
+### Email & External Services
+
+- Brevo Transactional Email API
+- HTTPX
+
+### Testing & Deployment
+
+- pytest
+- Docker
+- Docker Compose
+- GitHub Actions
+- Render
 
 ## How guided study works
 
