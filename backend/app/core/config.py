@@ -1,5 +1,5 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import SecretStr
+from pydantic import PositiveInt, SecretStr
 
 class Settings(BaseSettings):
     app_name: str = "AI Learning Assistant API"
@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     supabase_url: str | None = None
     supabase_service_role_key: str | None = None
     supabase_storage_bucket: str = "documents"
+    pdf_storage_quota_bytes: PositiveInt | None = None
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-3.1-flash-lite"
     google_oauth_client_id: str | None = None

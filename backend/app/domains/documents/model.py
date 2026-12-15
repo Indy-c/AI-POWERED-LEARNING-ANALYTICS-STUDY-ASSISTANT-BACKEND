@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import String, DateTime, ForeignKey, JSON, Text, false, func
+from sqlalchemy import BigInteger, String, DateTime, ForeignKey, JSON, Text, false, func, null
 from sqlalchemy.orm import Mapped, column_property, mapped_column
 
 from app.core.database import Base
@@ -8,11 +8,14 @@ from app.core.database import Base
 # Database table for uploaded study materials (documents)
 class Document(Base):
     __tablename__ = "documents"
+    # Omit unmeasured sizes from INSERT/RETURNING, including on older revisions.
+    __mapper_args__ = {"eager_defaults": False}
     id: Mapped[int] = mapped_column(primary_key=True, index=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True, nullable=False)
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
     stored_filename: Mapped[str] = mapped_column(String(255), nullable=False)    
     file_path: Mapped[str] = mapped_column(Text, nullable=True)
+    file_size_bytes: Mapped[int | None] = mapped_column(BigInteger, server_default=null())
     content_type: Mapped[str] = mapped_column(String(100), default="application/pdf", nullable=True)
     processing_status: Mapped[str] = mapped_column(String(50), default="uploaded", nullable=False)
     extracted_text: Mapped[str | None] = mapped_column(Text, nullable=True, deferred=True)

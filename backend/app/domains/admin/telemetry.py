@@ -7,7 +7,7 @@ from app.core.database import SessionLocal
 from app.domains.admin.model import AICall
 
 logger = logging.getLogger(__name__)
-AIOperation = Literal["summary", "flashcards", "quiz", "roadmap", "study_outline", "study_lesson", "study_quiz", "tutor"]
+AIOperation = Literal["summary", "flashcards", "quiz", "roadmap", "study_outline", "study_lesson", "study_quiz"]
 _OPERATIONS = frozenset(get_args(AIOperation))
 
 

@@ -41,3 +41,9 @@ def get_current_user(
         raise credential_exception
 
     return user
+
+
+def require_student(user: User = Depends(get_current_user)) -> User:
+    if user.role != "student" or not user.is_active:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Student access required.")
+    return user

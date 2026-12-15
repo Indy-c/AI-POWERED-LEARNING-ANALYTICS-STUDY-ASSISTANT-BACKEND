@@ -4,8 +4,8 @@ from uuid import uuid4
 
 from fastapi import HTTPException, UploadFile
 from starlette.concurrency import run_in_threadpool
-from sqlalchemy import delete, exists, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import Connection, Engine, delete, exists, or_, select
+from sqlalchemy.orm import Session, object_session
 
 from storage3.exceptions import StorageApiError
 
@@ -13,6 +13,8 @@ from app.core.storage import get_supabase_client
 from app.core.config import settings
 from app.core.database import begin_sqlite_transaction
 
+from app.domains.admin.health import observe_request
+from app.domains.admin.storage import snapshot_after_commit
 from app.domains.documents.model import Document
 from app.domains.documents.pdf_text import PDFExtractionError, extract_pdf_text_from_bytes
 from app.domains.flashcards.model import Flashcard
@@ -48,7 +50,7 @@ async def save_uploaded_document(
     stored_filename = f"{uuid4()}{file_extension}"
     storage_path = f"users/{owner_id}/documents/{stored_filename}"
     extracted_text, processing_status = await run_in_threadpool(
-        _prepare_uploaded_pdf, storage_path, file_bytes, content_type,
+        _prepare_uploaded_pdf, storage_path, file_bytes, content_type, db.get_bind(),
     )
 
     document = Document(
@@ -56,17 +58,21 @@ async def save_uploaded_document(
         original_filename=filename or stored_filename,
         stored_filename=stored_filename,
         file_path=storage_path,
+        file_size_bytes=len(file_bytes),
         content_type=content_type,
         extracted_text=extracted_text or None,
         processing_status=processing_status,
     )
     db.add(document)
     db.commit()
+    snapshot_after_commit(db)
     db.refresh(document)
     return document
 
 
-def _prepare_uploaded_pdf(storage_path: str, file_bytes: bytes, content_type: str) -> tuple[str | None, str]:
+def _prepare_uploaded_pdf(
+    storage_path: str, file_bytes: bytes, content_type: str, bind: Engine | Connection | None = None,
+) -> tuple[str | None, str]:
     try:
         extracted_text = extract_pdf_text_from_bytes(file_bytes)
         processing_status = "processed" if extracted_text else "no_text"
@@ -76,11 +82,12 @@ def _prepare_uploaded_pdf(storage_path: str, file_bytes: bytes, content_type: st
         processing_status = "extraction_failed"
 
     supabase = get_supabase_client()
-    supabase.storage.from_(settings.supabase_storage_bucket).upload(
-        storage_path,
-        file_bytes,
-        {"content-type": content_type},
-    )
+    with observe_request("storage", bind=bind):
+        supabase.storage.from_(settings.supabase_storage_bucket).upload(
+            storage_path,
+            file_bytes,
+            {"content-type": content_type},
+        )
     return extracted_text, processing_status
 
 # Download a document file from Supabase Storage
@@ -90,9 +97,11 @@ def download_document_bytes(document: Document) -> bytes:
     
     supabase = get_supabase_client()
     try:
-        return supabase.storage.from_(settings.supabase_storage_bucket).download(
-            document.file_path
-        )
+        db = object_session(document)
+        with observe_request("storage", bind=db.get_bind() if db is not None else None):
+            return supabase.storage.from_(settings.supabase_storage_bucket).download(
+                document.file_path
+            )
     except StorageApiError as exc:
         if (
             str(exc.status) == "404"
@@ -174,13 +183,15 @@ def delete_user_document(db: Session, document_id: int, current_user: User) -> b
     
     if document.file_path:
         supabase = get_supabase_client()
-        supabase.storage.from_(settings.supabase_storage_bucket).remove(
-            [document.file_path]
-        )
+        with observe_request("storage", bind=db.get_bind()):
+            supabase.storage.from_(settings.supabase_storage_bucket).remove(
+                [document.file_path]
+            )
 
     db.execute(delete(Flashcard).where(Flashcard.document_id == document.id, Flashcard.user_id == current_user.id))
     db.execute(delete(QuizAttempt).where(QuizAttempt.document_id == document.id, QuizAttempt.user_id == current_user.id))
     db.delete(document)
     db.commit()
+    snapshot_after_commit(db)
 
     return True

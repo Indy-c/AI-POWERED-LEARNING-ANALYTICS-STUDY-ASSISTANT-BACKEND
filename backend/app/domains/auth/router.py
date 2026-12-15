@@ -19,7 +19,8 @@ from app.domains.users.model import User
 from app.domains.users.password_policy import require_new_password
 from app.domains.auth import email_delivery
 from app.domains.auth.email_actions import (
-    EmailActionStart, PasswordResetFinish, claim_action, invalid_link, is_supported_inbox, issue_action,
+    EmailActionStart, EmailLinkCheck, PasswordResetFinish, check_action, claim_action,
+    invalid_link, is_supported_inbox, issue_action,
 )
 from app.domains.auth.google_service import start_google_sign_in, claim_google_callback, save_google_handoff, get_or_create_google_user, redeem_google_sign_in_handoff, GoogleAccountConflict
 from app.domains.auth.google_oauth import GoogleOAuthError, exchange_google_code, verify_google_identity
@@ -56,6 +57,13 @@ def login(request: Request, login_data: LoginRequest, db: Session = Depends(get_
 @router.get("/password-email/config")
 def get_password_email_config():
     return {"enabled": email_delivery.can_send()}
+
+
+@router.post("/email-link/check", status_code=204, response_class=Response)
+@limiter.limit("30/minute")
+def check_email_link(request: Request, submission: EmailLinkCheck, db: Session = Depends(get_db)):
+    check_action(db, submission.token.get_secret_value(), submission.purpose)
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
 def _require_email_delivery() -> None:

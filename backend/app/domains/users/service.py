@@ -8,6 +8,8 @@ from app.core.database import begin_sqlite_transaction
 from app.core.storage import get_supabase_client
 from app.core.security import hash_password
 
+from app.domains.admin.health import observe_request
+from app.domains.admin.storage import snapshot_after_commit
 from app.domains.users.model import User
 from app.domains.users.schemas import UserCreate
 from app.domains.documents.model import Document
@@ -61,7 +63,8 @@ def delete_current_user_account(db: Session, current_user: User) -> None:
     
     if file_paths:
         supabase = get_supabase_client()
-        supabase.storage.from_(settings.supabase_storage_bucket).remove(file_paths)
+        with observe_request("storage", bind=db.get_bind()):
+            supabase.storage.from_(settings.supabase_storage_bucket).remove(file_paths)
     
     db.query(Flashcard).filter(Flashcard.user_id == current_user.id).delete()
     db.query(QuizAttempt).filter(QuizAttempt.user_id == current_user.id).delete()
@@ -69,6 +72,8 @@ def delete_current_user_account(db: Session, current_user: User) -> None:
 
     db.delete(current_user)
     db.commit()
+    if documents:
+        snapshot_after_commit(db)
 
 def update_user_password(
     db: Session,

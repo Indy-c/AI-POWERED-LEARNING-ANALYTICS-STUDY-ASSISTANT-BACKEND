@@ -1,150 +1,121 @@
-from datetime import timedelta
+from datetime import date, timedelta
+from typing import get_args
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
-from sqlalchemy import case, func, select, update
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy import asc, desc, func, or_, select, update
+from sqlalchemy.orm import Session, aliased
 
-from app.core.database import begin_sqlite_transaction
-from app.domains.admin.model import AICall, AdminAction, ContentReport, utc_now
+from app.domains.admin import analytics
+from app.domains.admin.model import AdminAction, utc_now
 from app.domains.admin.schemas import (
-    AIOperationMetrics,
-    AIStats,
+    AccountAction,
+    ActionEntry,
     AdminPage,
-    AdminReport,
     AdminStats,
-    ReportCreate,
-    ReportDecision,
-    ReportStatus,
+    SortOrder,
+    StatsDays,
     Student,
-    StudentReport,
+    StudentSort,
+    StudentStatus,
 )
-from app.domains.documents.model import Document
-from app.domains.tutor.model import TutorTurn
 from app.domains.users.model import User
 
-AI_WINDOW_DAYS = 30
+
+def _zone(name: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise HTTPException(422, "Unknown time zone.") from None
 
 
-def _report_evidence(db: Session, data: ReportCreate) -> tuple[str | None, int | None]:
-    if data.tutor_turn_id is None:
-        return None, None
+def list_actions(
+    db: Session, search: str, action: AccountAction | None, from_date: date | None, to_date: date | None,
+    timezone: str, limit: int, offset: int,
+) -> AdminPage[ActionEntry]:
+    zone = _zone(timezone)
+    if from_date and to_date and from_date > to_date:
+        raise HTTPException(422, "The start date must not be after the end date.")
 
-    selected = {"answer": TutorTurn.answer, "source": TutorTurn.sources}.get(data.evidence_choice)
-    columns = (TutorTurn.id,) if selected is None else (TutorTurn.id, selected)
-    turn = db.execute(
-        select(*columns)
-        .where(TutorTurn.id == data.tutor_turn_id, TutorTurn.document_id == data.document_id)
-        .with_for_update(read=True, key_share=True)
-    ).one_or_none()
-    if turn is None:
-        raise HTTPException(404, "Tutor turn not found")
-
-    if data.evidence_choice == "answer":
-        if isinstance(turn[1], str) and turn[1].strip():
-            return turn[1], None
-    elif data.evidence_choice == "source":
-        sources, index = turn[1], data.evidence_index
-        if isinstance(sources, list) and index is not None and index < len(sources):
-            source = sources[index]
-            if isinstance(source, dict):
-                quote, page = source.get("quote"), source.get("page")
-                if isinstance(quote, str) and quote.strip() and type(page) is int and 0 < page <= 2_147_483_647:
-                    return quote, page
-    else:
-        return None, None
-    raise HTTPException(422, "The selected evidence is unavailable.")
-
-
-def create_report(db: Session, user_id: int, data: ReportCreate) -> StudentReport:
-    begin_sqlite_transaction(db, write=True)
-    owned = db.scalar(
-        select(Document.id)
-        .where(Document.id == data.document_id, Document.owner_id == user_id)
-        .with_for_update(read=True, key_share=True)
+    # Resolve current names only; deleted accounts leave no personal data in the log.
+    admin, student = aliased(User), aliased(User)
+    query = (
+        select(
+            AdminAction.id, AdminAction.action, AdminAction.created_at, AdminAction.admin_id,
+            admin.full_name.label("admin_name"), AdminAction.target_id.label("student_id"),
+            student.full_name.label("student_name"),
+        )
+        .outerjoin(admin, admin.id == AdminAction.admin_id)
+        .outerjoin(student, student.id == AdminAction.target_id)
+        .where(AdminAction.action.in_(get_args(AccountAction)))
     )
-    if owned is None:
-        raise HTTPException(404, "Document not found")
+    if action:
+        query = query.where(AdminAction.action == action)
+    if search := search.strip():
+        matches = [
+            admin.full_name.icontains(search, autoescape=True),
+            student.full_name.icontains(search, autoescape=True),
+        ]
+        account_id = search.removeprefix("#")
+        if account_id.isascii() and account_id.isdecimal() and int(account_id) <= 2_147_483_647:
+            matches.extend([AdminAction.admin_id == int(account_id), AdminAction.target_id == int(account_id)])
+        query = query.where(or_(*matches))
+    try:
+        if from_date:
+            query = query.where(AdminAction.created_at >= analytics.midnight(from_date, zone))
+        if to_date:
+            query = query.where(AdminAction.created_at < analytics.midnight(to_date + timedelta(days=1), zone))
+    except OverflowError:
+        raise HTTPException(422, "Choose a valid date range.") from None
 
-    evidence_text, evidence_page = _report_evidence(db, data)
-    report = ContentReport(
-        reporter_id=user_id,
-        document_id=data.document_id,
-        tutor_turn_id=data.tutor_turn_id,
-        category=data.category,
-        note=data.note,
-        evidence_choice=data.evidence_choice,
-        evidence_text=evidence_text,
-        evidence_page=evidence_page,
-    )
-    db.add(report)
-    db.flush()
-    result = StudentReport.model_validate(report)
-    db.commit()
-    return result
-
-
-def list_student_reports(db: Session, user_id: int, limit: int) -> list[StudentReport]:
-    rows = db.scalars(
-        select(ContentReport)
-        .options(load_only(
-            ContentReport.id, ContentReport.document_id, ContentReport.category,
-            ContentReport.status, ContentReport.created_at, ContentReport.decided_at,
-            raiseload=True,
-        ))
-        .where(ContentReport.reporter_id == user_id)
-        .order_by(ContentReport.id.desc())
-        .limit(limit)
-    )
-    return [StudentReport.model_validate(row) for row in rows]
+    rows = db.execute(
+        query.order_by(AdminAction.created_at.desc(), AdminAction.id.desc()).limit(limit + 1).offset(offset)
+    ).mappings().all()
+    return AdminPage[ActionEntry](items=rows[:limit], has_more=len(rows) > limit)
 
 
-def list_reports(db: Session, status: ReportStatus | None, limit: int, offset: int) -> AdminPage[AdminReport]:
-    query = select(ContentReport)
-    if status is not None:
-        query = query.where(ContentReport.status == status)
-    rows = db.scalars(query.order_by(ContentReport.id.desc()).limit(limit + 1).offset(offset)).all()
-    return AdminPage[AdminReport](items=rows[:limit], has_more=len(rows) > limit)
+_STUDENT_COLUMNS = (
+    User.id, User.email, User.full_name, User.is_active, User.created_at,
+    User.hashed_password.is_not(None).label("has_password"),
+    User.google_subject.is_not(None).label("google_connected"),
+)
 
 
-def decide_report(db: Session, admin_id: int, report_id: int, data: ReportDecision) -> AdminReport:
-    report = db.scalar(
-        update(ContentReport)
-        .where(ContentReport.id == report_id, ContentReport.status == "pending")
-        .values(status=data.status, decision_reason=data.reason, decided_at=utc_now())
-        .returning(ContentReport)
-    )
-    if report is None:
-        if db.scalar(select(ContentReport.id).where(ContentReport.id == report_id)) is None:
-            raise HTTPException(404, "Report not found")
-        raise HTTPException(409, "This report has already been decided.")
-
-    db.add(AdminAction(admin_id=admin_id, action=f"report_{data.status}", target_id=report_id))
-    result = AdminReport.model_validate(report)
-    db.commit()
-    return result
-
-
-def list_students(db: Session, search: str, limit: int, offset: int) -> AdminPage[Student]:
-    query = select(User).options(load_only(User.id, User.full_name, User.email, User.is_active, User.created_at))
-    query = query.where(User.role == "student")
+def list_students(
+    db: Session, search: str, status: StudentStatus | None, limit: int, offset: int,
+    sort: StudentSort = "registered", order: SortOrder = "desc",
+) -> AdminPage[Student]:
+    query = select(*_STUDENT_COLUMNS).where(User.role == "student")
+    if status:
+        query = query.where(User.is_active.is_(status == "active"))
     if search := search.strip():
         query = query.where(User.full_name.icontains(search, autoescape=True) | User.email.icontains(search, autoescape=True))
-    rows = db.scalars(query.order_by(User.id.desc()).limit(limit + 1).offset(offset)).all()
+    column = {
+        "name": func.lower(User.full_name),
+        "registered": User.created_at,
+        "status": ~User.is_active,  # Alphabetical: active before inactive.
+    }[sort]
+    direction = asc if order == "asc" else desc
+    rows = db.execute(
+        query.order_by(direction(column), direction(User.id)).limit(limit + 1).offset(offset)
+    ).mappings().all()
     return AdminPage[Student](items=rows[:limit], has_more=len(rows) > limit)
 
 
 def set_student_status(db: Session, admin_id: int, student_id: int, is_active: bool) -> Student:
-    student = db.scalar(
+    student = db.execute(
         update(User)
         .where(User.id == student_id, User.role == "student", User.is_active != is_active)
         .values(is_active=is_active, session_version=User.session_version + 1)
-        .returning(User)
-    )
+        .returning(*_STUDENT_COLUMNS)
+    ).mappings().one_or_none()
     if student is not None:
         action = "student_reactivated" if is_active else "student_deactivated"
         db.add(AdminAction(admin_id=admin_id, action=action, target_id=student_id))
     else:
-        student = db.scalar(select(User).where(User.id == student_id, User.role == "student"))
+        student = db.execute(
+            select(*_STUDENT_COLUMNS).where(User.id == student_id, User.role == "student")
+        ).mappings().one_or_none()
         if student is None:
             raise HTTPException(404, "Student not found")
 
@@ -153,41 +124,5 @@ def set_student_status(db: Session, admin_id: int, student_id: int, is_active: b
     return result
 
 
-def get_stats(db: Session) -> AdminStats:
-    student_count, active_count = db.execute(
-        select(func.count(), func.count(case((User.is_active.is_(True), 1))))
-        .select_from(User)
-        .where(User.role == "student")
-    ).one()
-    report_count, pending_count = db.execute(
-        select(func.count(), func.count(case((ContentReport.status == "pending", 1)))).select_from(ContentReport)
-    ).one()
-    document_count = db.scalar(select(func.count()).select_from(Document))
-    cutoff = utc_now() - timedelta(days=AI_WINDOW_DAYS)
-    rows = db.execute(
-        select(
-            AICall.operation, func.count(), func.count(case((AICall.succeeded.is_(False), 1))),
-            func.sum(AICall.elapsed_ms),
-        )
-        .where(AICall.created_at >= cutoff)
-        .group_by(AICall.operation)
-        .order_by(AICall.operation)
-    ).all()
-
-    total_calls = sum(calls for _, calls, _, _ in rows)
-    return AdminStats(
-        students=student_count, active_students=active_count, documents=document_count,
-        reports=report_count, pending_reports=pending_count,
-        ai=AIStats(
-            window_days=AI_WINDOW_DAYS,
-            calls=total_calls,
-            failures=sum(failures for _, _, failures, _ in rows),
-            average_latency_ms=round(sum(elapsed for _, _, _, elapsed in rows) / total_calls, 1) if total_calls else None,
-            operations=[
-                AIOperationMetrics(
-                    operation=operation, calls=calls, failures=failures, average_latency_ms=round(elapsed / calls, 1),
-                )
-                for operation, calls, failures, elapsed in rows
-            ],
-        ),
-    )
+def get_stats(db: Session, timezone: str = "UTC", days: StatsDays = StatsDays.MONTH) -> AdminStats:
+    return analytics.get_stats(db, _zone(timezone), utc_now(), days)
