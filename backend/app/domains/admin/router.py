@@ -1,19 +1,21 @@
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.domains.admin import service
+from app.domains.admin import health, service, storage
 from app.domains.admin.schemas import (
+    AccountAction,
+    ActionEntry,
     AdminPage,
-    AdminReport,
     AdminStats,
-    ReportCreate,
-    ReportDecision,
-    ReportStatus,
+    SortOrder,
+    StatsDays,
     Student,
-    StudentReport,
+    StudentSort,
+    StudentStatus,
     StudentStatusChange,
 )
 from app.domains.auth.dependencies import get_current_user
@@ -30,60 +32,48 @@ def require_admin(user: Annotated[User, Depends(get_current_user)]) -> User:
     return user
 
 
-def require_student(user: Annotated[User, Depends(get_current_user)]) -> User:
-    if user.role != "student" or not user.is_active:
-        raise HTTPException(403, "Student access required.")
-    return user
-
-
-router = APIRouter(dependencies=[Depends(_no_store)])
-reports = APIRouter(prefix="/reports", tags=["Reports"])
-admin = APIRouter(prefix="/admin", tags=["Admin"], dependencies=[Depends(require_admin)])
-
+router = APIRouter(prefix="/admin", tags=["Admin"], dependencies=[Depends(_no_store), Depends(require_admin)])
 DB = Annotated[Session, Depends(get_db)]
 CurrentAdmin = Annotated[User, Depends(require_admin)]
-CurrentStudent = Annotated[User, Depends(require_student)]
 ResourceId = Annotated[int, Path(gt=0, le=2_147_483_647)]
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0, le=2_147_483_647)]
+Search = Annotated[str, Query(max_length=255)]
+TimeZone = Annotated[str, Query(max_length=64)]
 
 
-@reports.post("", status_code=201)
-def create_report(data: ReportCreate, db: DB, student: CurrentStudent) -> StudentReport:
-    return service.create_report(db, student.id, data)
+@router.get("/stats")
+def get_stats(db: DB, timezone: TimeZone = "UTC", days: StatsDays = StatsDays.MONTH) -> AdminStats:
+    return service.get_stats(db, timezone, days)
 
 
-@reports.get("/me")
-def my_reports(db: DB, student: CurrentStudent, limit: Limit = 20) -> list[StudentReport]:
-    return service.list_student_reports(db, student.id, limit)
+@router.get("/health")
+def get_health(db: DB) -> health.HealthReport:
+    return health.get_health(db)
 
 
-@admin.get("/stats")
-def get_stats(db: DB) -> AdminStats:
-    return service.get_stats(db)
+@router.get("/storage")
+def get_storage(db: DB, days: StatsDays = StatsDays.MONTH) -> storage.StorageReport:
+    return storage.get_storage(db, days)
 
 
-@admin.get("/students")
-def get_students(db: DB, q: Annotated[str, Query(max_length=255)] = "", limit: Limit = 20, offset: Offset = 0) -> AdminPage[Student]:
-    return service.list_students(db, q, limit, offset)
+@router.get("/students")
+def get_students(
+    db: DB, q: Search = "", status: StudentStatus | None = None, limit: Limit = 20, offset: Offset = 0,
+    sort: StudentSort = "registered", order: SortOrder = "desc",
+) -> AdminPage[Student]:
+    return service.list_students(db, q, status, limit, offset, sort, order)
 
 
-@admin.patch("/students/{student_id}/status")
+@router.patch("/students/{student_id}/status")
 def update_student(student_id: ResourceId, data: StudentStatusChange, db: DB, operator: CurrentAdmin) -> Student:
     return service.set_student_status(db, operator.id, student_id, data.is_active)
 
 
-@admin.get("/reports")
-def get_reports(
-    db: DB, status: ReportStatus | None = None, limit: Limit = 20, offset: Offset = 0,
-) -> AdminPage[AdminReport]:
-    return service.list_reports(db, status, limit, offset)
-
-
-@admin.patch("/reports/{report_id}")
-def update_report(report_id: ResourceId, data: ReportDecision, db: DB, operator: CurrentAdmin) -> AdminReport:
-    return service.decide_report(db, operator.id, report_id, data)
-
-
-router.include_router(reports)
-router.include_router(admin)
+@router.get("/actions")
+def get_actions(
+    db: DB, q: Search = "", action: AccountAction | None = None,
+    from_date: date | None = None, to_date: date | None = None,
+    timezone: TimeZone = "UTC", limit: Limit = 20, offset: Offset = 0,
+) -> AdminPage[ActionEntry]:
+    return service.list_actions(db, q, action, from_date, to_date, timezone, limit, offset)

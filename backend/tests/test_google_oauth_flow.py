@@ -187,11 +187,15 @@ def test_google_sign_in_reuses_user_by_subject():
         first = get_or_create_google_user(
             db, GoogleIdentity("google-123", "first@example.com", "Test Student"),
         )
+        assert first.role == "student"
+        first.role = "admin"
+        db.commit()
         again = get_or_create_google_user(
             db, GoogleIdentity("google-123", "changed@example.com", "Test Student"),
         )
 
         assert again.id == first.id
+        assert again.role == "admin"
         assert again.email == "first@example.com"
         assert again.hashed_password is None
 

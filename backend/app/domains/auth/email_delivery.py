@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from app.core.config import settings
+from app.domains.admin.health import observe_request
 
 
 logger = logging.getLogger(__name__)
@@ -34,19 +35,20 @@ def send_action(email: str, purpose: str, token: str) -> None:
     }[purpose]
     link = f"{settings.email_frontend_origin.rstrip('/')}/{route}#token={token}"
     try:
-        response = httpx.post(
-            "https://api.brevo.com/v3/smtp/email",
-            headers={"api-key": settings.brevo_api_key.get_secret_value()},
-            json={
-                "sender": {"name": "StudyPilot", "email": settings.email_sender},
-                "to": [{"email": email}],
-                "subject": subject,
-                "textContent": f"{subject}:\n\n{link}\n\nThis link expires in 30 minutes. "
-                "If you didn't request it, you can ignore this email.",
-            },
-            timeout=8,
-        )
-        response.raise_for_status()
+        with observe_request("brevo"):
+            response = httpx.post(
+                "https://api.brevo.com/v3/smtp/email",
+                headers={"api-key": settings.brevo_api_key.get_secret_value()},
+                json={
+                    "sender": {"name": "StudyPilot", "email": settings.email_sender},
+                    "to": [{"email": email}],
+                    "subject": subject,
+                    "textContent": f"{subject}:\n\n{link}\n\nThis link expires in 30 minutes. "
+                    "If you didn't request it, you can ignore this email.",
+                },
+                timeout=8,
+            )
+            response.raise_for_status()
     except httpx.HTTPStatusError as exc:
         logger.warning("Account email delivery rejected: purpose=%s status=%d", purpose, exc.response.status_code)
     except httpx.RequestError:

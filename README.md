@@ -208,7 +208,7 @@ Completed backend features:
 - Analytics dashboard endpoint
 - Basic and Gemini-ready study roadmap endpoint
 - Personalized Study Plan from practice outcomes
-- Administrator account operations and consent-based content reports
+- Administrator student controls, account activity log, daily platform analytics and AI performance metrics
 - CORS middleware for local frontend integration
 - Rate limiting for selected endpoints
 - GitHub Actions backend test workflow

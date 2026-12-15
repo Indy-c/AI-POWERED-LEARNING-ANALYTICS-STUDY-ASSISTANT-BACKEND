@@ -8,6 +8,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base, create_database_engine, get_db
 from app.core.security import hash_password
+from app.domains.auth.model import EmailAction
 from app.domains.users.model import User
 from app.main import app
 
@@ -71,9 +72,34 @@ def test_signup_requires_a_real_inbox_and_creates_no_pending_user(mailbox):
     assert login(client).status_code == 200
 
 
-def test_resend_is_throttled_and_expired_tokens_do_not_work(mailbox):
-    from app.domains.auth.model import EmailAction
+def test_password_workspace_uses_database_role_not_registration_input(mailbox):
+    client, messages, engine = mailbox
+    response = client.post("/users/register", json={
+        "verification_token": send(client, messages), "full_name": "Demo Student",
+        "password": PASSWORD, "role": "admin",
+    })
+    assert response.status_code == 201
+    assert response.json()["role"] == "student"
 
+    def sign_in():
+        token = login(client).json()["access_token"]
+        return {"Authorization": f"Bearer {token}"}
+
+    student = sign_in()
+    assert client.get("/admin/stats", headers=student).status_code == 403
+    with Session(engine) as db:
+        account = db.get(User, response.json()["id"])
+        account.role = "admin"
+        account.session_version += 1
+        db.commit()
+    assert client.get("/users/me", headers=student).status_code == 401
+    admin = sign_in()
+    assert client.get("/users/me", headers=admin).json()["role"] == "admin"
+    assert client.get("/admin/stats", headers=admin).status_code == 200
+    assert client.get("/documents", headers=admin).status_code == 403
+
+
+def test_resend_is_throttled_and_expired_tokens_do_not_work(mailbox):
     client, messages, engine = mailbox
     token = send(client, messages)
     assert client.post("/auth/register/start", json={"email": EMAIL}).status_code == 202
@@ -111,6 +137,63 @@ def test_reset_has_generic_start_and_invalidates_old_session(mailbox):
     assert login(client, NEW_PASSWORD).status_code == 200
 
 
+def test_check_email_link_does_not_consume_it(mailbox):
+    client, messages, _ = mailbox
+    path = "/auth/email-link/check"
+    token = send(client, messages)
+    assert client.post(path, json={"token": token, "purpose": "reset"}).status_code == 400
+    selection = {"token": token, "purpose": "register"}
+    result = client.post(path, json=selection)
+    assert result.status_code == 204 and not result.content
+    assert result.headers["cache-control"] == "no-store"
+    assert register(client, token).status_code == 201
+    assert client.post(path, json=selection).status_code == 400
+
+    token = send(client, messages, path="/auth/password/reset/start")
+    selection = {"token": token, "purpose": "reset"}
+    assert client.post(path, json=selection).status_code == 204
+    assert client.post(path, json=selection).status_code == 204
+    assert client.post("/auth/password/reset/finish", json={
+        "token": token, "new_password": NEW_PASSWORD,
+    }).status_code == 204
+    assert client.post(path, json=selection).status_code == 400
+
+
+@pytest.mark.parametrize("invalidate", ["expiry", "session_change", "deactivation"])
+def test_check_reset_link_matches_unavailable_finish(mailbox, invalidate):
+    client, messages, engine = mailbox
+    assert register(client, send(client, messages)).status_code == 201
+    token = send(client, messages, path="/auth/password/reset/start")
+    with Session(engine) as db:
+        action = db.scalar(select(EmailAction).where(EmailAction.purpose == "reset"))
+        if invalidate == "expiry":
+            action.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        elif invalidate == "session_change":
+            db.get(User, action.user_id).session_version += 1
+        else:
+            db.get(User, action.user_id).is_active = False
+        db.commit()
+
+    result = client.post("/auth/email-link/check", json={"token": token, "purpose": "reset"})
+    assert result.status_code == 400
+    assert result.headers["cache-control"] == "no-store"
+    assert result.json()["detail"]["code"] == "invalid_email_link"
+    assert token not in result.text
+    finish = client.post("/auth/password/reset/finish", json={"token": token, "new_password": NEW_PASSWORD})
+    assert finish.json() == result.json()
+
+
+def test_check_registration_link_is_unavailable_if_the_account_exists(mailbox):
+    client, messages, engine = mailbox
+    token = send(client, messages)
+    with Session(engine) as db:
+        db.add(User(email=EMAIL, full_name="Existing student", hashed_password=hash_password(PASSWORD)))
+        db.commit()
+    response = client.post("/auth/email-link/check", json={"token": token, "purpose": "register"})
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "invalid_email_link"
+
+
 def test_password_and_link_validation_does_not_echo_secrets(mailbox):
     client, _, _ = mailbox
     token = "A" * 43
@@ -120,6 +203,9 @@ def test_password_and_link_validation_does_not_echo_secrets(mailbox):
     assert PASSWORD not in client.post("/auth/password/reset/finish", json={
         "new_password": PASSWORD,
     }).text
+    check = client.post("/auth/email-link/check", json={"token": token, "purpose": "wrong"})
+    assert check.status_code == 422
+    assert token not in check.text
 
 
 def test_legacy_placeholder_and_unverified_addresses_cannot_use_password_login(mailbox):
@@ -158,8 +244,6 @@ def test_registration_preserves_the_actual_delivery_address(mailbox):
 
 
 def test_only_the_requesting_browser_can_rotate_an_unexpired_email_link(mailbox):
-    from app.domains.auth.model import EmailAction
-
     client, messages, engine = mailbox
     path = "/auth/register/start"
     first = client.post(path, json={"email": EMAIL})

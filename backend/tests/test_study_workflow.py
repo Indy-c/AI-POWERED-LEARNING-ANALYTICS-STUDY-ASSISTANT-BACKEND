@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import fitz
 import pytest
-from fastapi import Header
+from fastapi import Depends, Header
 from fastapi.testclient import TestClient
 from google.genai.errors import ClientError
 from sqlalchemy import create_engine
@@ -39,8 +39,8 @@ def workspace(monkeypatch):
         with Session(engine) as db:
             yield db
 
-    def test_user(x_test_user: int = Header(1)):
-        return User(id=x_test_user)
+    def test_user(db: Session = Depends(get_db), x_test_user: int = Header(1)):
+        return db.get(User, x_test_user)
 
     monkeypatch.setattr("app.domains.documents.service.get_supabase_client", storage_client)
     monkeypatch.setitem(app.dependency_overrides, get_db, test_db)

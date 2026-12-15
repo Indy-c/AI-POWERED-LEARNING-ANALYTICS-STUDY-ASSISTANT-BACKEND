@@ -1,13 +1,13 @@
-from datetime import datetime, timezone
-from typing import Annotated, Generic, Literal, Self, TypeVar
+from datetime import date, datetime, timezone
+from enum import IntEnum
+from typing import Annotated, Generic, Literal, TypeVar
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, StrictBool
 
-Category = Literal["incorrect_answer", "incorrect_source", "inappropriate_content", "document_issue", "other"]
-EvidenceChoice = Literal["answer", "source"]
-Decision = Literal["reviewed", "dismissed"]
-ReportStatus = Literal["pending", "reviewed", "dismissed"]
-RecordId = Annotated[int, Field(strict=True, gt=0, le=2_147_483_647)]
+AccountAction = Literal["student_deactivated", "student_reactivated"]
+StudentStatus = Literal["active", "inactive"]
+StudentSort = Literal["name", "registered", "status"]
+SortOrder = Literal["asc", "desc"]
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -21,28 +21,6 @@ class WriteModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class ReportCreate(WriteModel):
-    document_id: RecordId
-    tutor_turn_id: RecordId | None = None
-    category: Category
-    note: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
-    evidence_choice: EvidenceChoice | None = None
-    evidence_index: Annotated[int, Field(strict=True, ge=0)] | None = None
-
-    @model_validator(mode="after")
-    def validate_evidence_selection(self) -> Self:
-        if self.evidence_choice and self.tutor_turn_id is None:
-            raise ValueError("A tutor turn is required to share evidence.")
-        if (self.evidence_choice == "source") != (self.evidence_index is not None):
-            raise ValueError("Provide an evidence index only when sharing a source quote.")
-        return self
-
-
-class ReportDecision(WriteModel):
-    status: Decision
-    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
-
-
 class StudentStatusChange(WriteModel):
     is_active: StrictBool
 
@@ -51,27 +29,14 @@ class ReadModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class StudentReport(ReadModel):
+class ActionEntry(BaseModel):
     id: int
-    document_id: int
-    category: Category
-    status: ReportStatus
+    admin_id: int | None
+    admin_name: str | None
+    student_id: int
+    student_name: str | None
+    action: AccountAction
     created_at: UtcDateTime
-    decided_at: UtcDateTime | None
-
-
-class AdminReport(ReadModel):
-    id: int
-    reporter_id: int
-    category: Category
-    note: str
-    evidence_choice: EvidenceChoice | None
-    evidence_text: str | None
-    evidence_page: int | None
-    status: ReportStatus
-    decision_reason: str | None
-    created_at: UtcDateTime
-    decided_at: UtcDateTime | None
 
 
 class Student(ReadModel):
@@ -80,6 +45,8 @@ class Student(ReadModel):
     full_name: str
     is_active: bool
     created_at: UtcDateTime
+    has_password: bool
+    google_connected: bool
 
 
 Item = TypeVar("Item")
@@ -88,6 +55,12 @@ Item = TypeVar("Item")
 class AdminPage(BaseModel, Generic[Item]):
     items: list[Item]
     has_more: bool
+
+
+class StatsDays(IntEnum):
+    WEEK = 7
+    MONTH = 30
+    QUARTER = 90
 
 
 class AIMetrics(BaseModel):
@@ -100,15 +73,33 @@ class AIOperationMetrics(AIMetrics):
     operation: str
 
 
+class AIDay(BaseModel):
+    date: date
+    calls: int = 0
+    failures: int = 0
+
+
 class AIStats(AIMetrics):
     window_days: int
     operations: list[AIOperationMetrics]
+    daily: list[AIDay]
+
+
+class ActivityDay(BaseModel):
+    date: date
+    registrations: int = 0
+    uploads: int = 0
+    attempts: int = 0
+    active_learners: int = 0
+    guided_attempts: int = 0
+    document_attempts: int = 0
 
 
 class AdminStats(BaseModel):
     students: int
     active_students: int
+    active_learners: int
     documents: int
-    reports: int
-    pending_reports: int
+    quiz_attempts: int
+    daily_activity: list[ActivityDay]
     ai: AIStats

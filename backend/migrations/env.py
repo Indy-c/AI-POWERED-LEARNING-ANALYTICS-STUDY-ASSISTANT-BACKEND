@@ -12,7 +12,6 @@ from app.domains.quizzes.model import QuizAttempt
 from app.domains.flashcards.model import Flashcard
 from app.domains.study import model as study_models
 from app.domains.auth import model as auth_models
-from app.domains.tutor import model as tutor_models
 from app.domains.admin import model as admin_models
 from alembic import context
 

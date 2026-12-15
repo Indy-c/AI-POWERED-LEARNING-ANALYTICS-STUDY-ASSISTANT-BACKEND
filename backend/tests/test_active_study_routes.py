@@ -11,4 +11,7 @@ def test_retired_study_features_are_not_exposed():
         assert "/analytics/study/report/export" not in paths
         assert "/analytics/study" in paths
         assert "/study/plan" in paths
-        assert "/reports" in paths
+        assert not any(p.startswith(("/reports", "/admin/reports")) for p in paths)
+        assert "/admin/actions" in paths
+        assert client.post("/reports").status_code == 404
+        assert client.get("/admin/reports").status_code == 404

@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, EmailStr, Field, SecretStr, StringConstraints
-from sqlalchemy import delete, or_, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -22,6 +22,11 @@ NewPassword = Annotated[SecretStr, Field(max_length=256)]
 class EmailActionStart(BaseModel):
     email: EmailStr
     resend_key: ActionToken | None = None
+
+
+class EmailLinkCheck(BaseModel):
+    token: ActionToken
+    purpose: Purpose
 
 
 class RegistrationFinish(BaseModel):
@@ -80,16 +85,39 @@ def issue_action(
 
 
 def invalid_link() -> HTTPException:
-    return HTTPException(400, detail={"code": "invalid_email_link",
-                                     "message": "This link is no longer valid. Request a new one."})
+    return HTTPException(
+        400,
+        detail={"code": "invalid_email_link", "message": "This link is no longer valid. Request a new one."},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _unclaimed_action(token: str, purpose: Purpose, now: datetime):
+    return (
+        EmailAction.token_hash == _digest(token), EmailAction.purpose == purpose,
+        EmailAction.expires_at > now, EmailAction.used_at.is_(None),
+    )
+
+
+def check_action(db: Session, token: str, purpose: Purpose) -> None:
+    query = select(EmailAction.token_hash).where(*_unclaimed_action(token, purpose, datetime.now(UTC)))
+    if purpose == "reset":
+        query = query.join(User, User.id == EmailAction.user_id).where(
+            User.session_version == EmailAction.session_version,
+            User.is_active.is_(True), User.email_verified_at.is_not(None), User.hashed_password.is_not(None),
+        )
+    else:
+        account_exists = select(User.id).where(func.lower(User.email) == EmailAction.email).exists()
+        query = query.where(~account_exists)
+
+    if db.scalar(query) is None:
+        raise invalid_link()
 
 
 def claim_action(db: Session, token: str, purpose: Purpose) -> EmailAction:
     now = datetime.now(UTC)
-    action = db.scalar(update(EmailAction).where(
-        EmailAction.token_hash == _digest(token), EmailAction.purpose == purpose,
-        EmailAction.expires_at > now, EmailAction.used_at.is_(None),
-    ).values(used_at=now).returning(EmailAction))
+    action = db.scalar(update(EmailAction).where(*_unclaimed_action(token, purpose, now))
+                       .values(used_at=now).returning(EmailAction))
     if action is None:
         raise invalid_link()
     return action

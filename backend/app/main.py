@@ -1,7 +1,7 @@
 import json
 import logging
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -14,6 +14,7 @@ from slowapi import _rate_limit_exceeded_handler
 
 from app.domains.users.router import router as users_router
 from app.domains.auth.router import router as auth_router
+from app.domains.auth.dependencies import require_student
 from app.domains.documents.router import router as documents_router
 from app.domains.ai_generation.router import router as ai_generation_router
 from app.domains.quizzes.router import router as quizzes_router
@@ -73,6 +74,7 @@ async def handle_request_validation_error(
         "/users/register",
         "/auth/login",
         "/auth/register/start",
+        "/auth/email-link/check",
         "/auth/password/reset/start",
         "/auth/password/reset/finish",
         "/users/me/password",
@@ -136,18 +138,10 @@ def render_health_check():
 app.include_router(users_router)
 # Register authentication routes
 app.include_router(auth_router)
-# Register document routes
-app.include_router(documents_router)
-# Register AI generation routes
-app.include_router(ai_generation_router)
-# Register Quizzes routes
-app.include_router(quizzes_router)
-# Register flashcard routes
-app.include_router(flashcards_router)
-# Register analytics routes
-app.include_router(analytics_router)
-# Register roadmap routes
-app.include_router(roadmap_router)
-app.include_router(study_router)
-app.include_router(planning_router)
 app.include_router(admin_router)
+
+for learning_router in (
+    documents_router, ai_generation_router, quizzes_router, flashcards_router,
+    analytics_router, roadmap_router, study_router, planning_router,
+):
+    app.include_router(learning_router, dependencies=[Depends(require_student)])

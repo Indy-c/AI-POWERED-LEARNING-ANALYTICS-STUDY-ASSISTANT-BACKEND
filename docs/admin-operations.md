@@ -1,4 +1,4 @@
-# Release 4 Admin Operations
+# StudyPilot Admin Operations
 
 ## Bootstrap an administrator
 
@@ -33,34 +33,93 @@ change log. Ask the administrator to sign in again, open `/admin`, and verify
 that a regular student receives a denial from `/admin/stats`. The app reads
 authorization from the current database user, not from JWT role claims.
 
-## Integration and telemetry
+## Administration workspace
 
-- Register `app.domains.admin.router.router` once. Load
-  `app.domains.admin.model` and `app.domains.tutor.model` in Alembic metadata.
-  Revision `b7e3c1245fa9` follows tutor revision `a92b684df127`. Keep the
-  historical tutor table for existing evidence references; it has no chat API.
-- Centralize Gemini dispatch at the existing provider boundary shared across
-  summary, flashcards, quizzes, roadmap and guided study. Move the direct
-  `client.models.generate_content` calls behind one wrapper and give each caller
-  a fixed operation label. Wrap one dispatched call, not both the router and
-  provider. Do not wrap cache hits, local fallbacks, or calls skipped because the
-  provider is not configured.
-- Use `with track_ai_call("study_lesson"):` around a synchronous lesson dispatch, from
-  `app.domains.admin.telemetry`. Provider exceptions must leave the context
-  before fallback handling for failures to count. If the operation should also
-  count malformed responses as failures, perform validation inside the measured
-  block. No payload, identity, model output, or exception text is recorded.
-- The sink uses its own short-lived DB session and fails open. Dispatch in a
-  sync worker for async routes; on SQLite, release any outer write transaction
-  before dispatch so telemetry can write. Alternatively, use
-  `record_ai_call(operation, succeeded=..., elapsed_ms=...)` from a background
-  sync worker after releasing the transaction. Do not use both helpers on the
-  same attempt. SDK-internal retries are not counted separately.
-- The admin API reports totals and averages over the previous rolling 30 days.
-  Metrics start when the wrapper is wired; historical calls are not backfilled.
-  The window limits the query, not retention; configure retention separately.
+After password or Google sign-in, or when restoring a session, the frontend
+checks `/users/me`. Administrators land on `/admin`, students on `/dashboard`.
+Direct links to the other workspace redirect to the correct home. Account,
+theme and sign-out are shared. FastAPI independently checks the active role
+on every admin or learning route. Admin responses are private, no-store.
+No admin view exposes study content, credentials, or individual quiz scores.
 
-App-level account and report actions append only the actor ID, action, target
-ID, and timestamp to the audit table. Review reasons stay on report rows; a
-report and its consented evidence are removed by document, reporter, or linked
-tutor-turn deletion.
+- **Dashboard and Platform Analytics:** `GET /admin/stats?timezone=Asia%2FBangkok&days=30`
+  returns current totals and 7, 30 (default) or 90 local calendar days
+  through today, oldest first. Missing days
+  have zero counts. Registration counts use current student accounts (including
+  inactive students); uploads count documents; quiz attempts count submissions
+  from document quizzes and guided practice, including retries. These are
+  aggregates of existing student rows, so deleting records or promoting an
+  account changes the totals. Administrator activity is excluded. The
+  `active_students` field counts enabled accounts. `active_learners` counts
+  distinct students who submitted a quiz or practice attempt in the period,
+  not the sum of the daily learner counts.
+- **Students:** `GET /admin/students` accepts `q` (name or email) and optional
+  `status=active|inactive`, `sort=registered|name|status` and `order=asc|desc`.
+  Confirm a status change to call
+  `PATCH /admin/students/{student_id}/status` with `{"is_active": false}` or
+  `true`. Each actual change invalidates previous sessions and logs one event.
+  Repeating the same status does neither. Admin accounts cannot be changed here.
+- **Activity log:** `GET /admin/actions` accepts `q` (current name or exact
+  account ID), `action=student_deactivated|student_reactivated`, inclusive
+  `from_date` and `to_date` (YYYY-MM-DD), and `timezone`. Only the actor ID,
+  action, target ID, and time are stored. Names are looked up on read. Deleted
+  users have no saved name. This log does not track out-of-app promotions.
+- **AI Monitoring:** `/admin/stats` includes counts, failures and average latency
+  by operation over the selected calendar days. Success rate is successful calls
+  divided by all calls, or unavailable when there are no calls. The existing
+  provider wrapper records only operation, success and elapsed time; disabling
+  AI telemetry does not disable generation. A telemetry failure never replaces
+  the original provider result. The time window is not a data retention rule.
+- **System Health:** `GET /admin/health` checks the current API request and a
+  database query. Supabase Storage, Gemini and Brevo use real requests only,
+  without sending test messages or generating content. A recent success is
+  Healthy; a recent failure is Degraded. Missing, disabled or stale (over
+  24 hours) evidence is Unknown. A failed database check is Unavailable.
+  A full outage can also prevent authorization or the response itself;
+  this is not an external uptime monitor.
+
+Both lists use `limit` (default 20, maximum 100) and `offset` (default 0)
+and return `items` and `has_more`. Time zones default to UTC and use IANA
+names. The app sends the browser time zone. Invalid time zones and reversed
+date ranges return HTTP 422.
+
+## PDF storage
+
+`GET /admin/storage?days=30` measures registered PDF bytes across the
+application, not overall Supabase billing or untracked objects. Uploads use
+the actual byte count. If any file is unmeasured, the response gives coverage
+and a measured subtotal instead of guessing the total, average or percentage. The optional
+`PDF_STORAGE_QUOTA_BYTES` must be a verified positive byte budget for this
+PDF collection. Leave it unset when unknown. Warnings start at 80% and 90%.
+
+Check the database and bucket targets before running these operator commands
+from `backend`. They write to the configured database. The backfill requests
+object metadata for missing sizes only and checks file sizes in the legacy
+`uploads/documents` directory. It does not download or modify PDFs.
+
+```sh
+python -m app.domains.admin.storage --apply --backfill
+python -m app.domains.admin.storage --apply
+```
+
+The second command takes a snapshot only, for example from a daily scheduler.
+Uploads and deletions also trigger samples. Incomplete measurements do not
+create snapshots and the CLI returns a nonzero status. History shows the last
+complete observation per UTC day; unobserved days are not zeroes.
+
+## Upgrade
+
+Use the regular Alembic chain; do not stamp over intermediate revisions.
+Revision `c91a7eb2f064` follows `b7e3c1245fa9`. It permanently deletes
+retired conversations, issue submissions and their associated telemetry and
+decision events. Downgrading recreates the empty tables only. It preserves
+student work, existing account actions and metrics for active operations.
+
+Revision `1d35ba892c76` follows `c91a7eb2f064` and adds nullable
+`documents.file_size_bytes`, `storage_snapshots` and `service_health_events`.
+Existing documents start unmeasured. No provider requests run in the migration.
+
+For a coordinated release, stop traffic to the previous API while applying
+the migration, deploy the updated backend and verify its revision before
+releasing the frontend. Check the admin page, a normal student denial and
+the student dashboard after deployment.
