@@ -6,6 +6,16 @@ from app.domains.roadmap.schemas import RoadmapResponse
 
 NonEmptyText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
+
+class SummarySection(BaseModel):
+    topic: NonEmptyText = Field(max_length=80)
+    points: list[Annotated[NonEmptyText, Field(max_length=240)]] = Field(min_length=1, max_length=3)
+
+
+class SummaryDraft(BaseModel):
+    sections: list[SummarySection] = Field(min_length=1, max_length=4)
+
+
 # Summary returned for a study document
 class SummaryResponse(BaseModel):
     document_id: int

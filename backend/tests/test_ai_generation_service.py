@@ -34,7 +34,14 @@ def test_generate_basic_quiz_returns_question_choices_and_answer():
 @pytest.mark.parametrize(
     ("generate", "gemini_result"),
     [
-        pytest.param(ai_service.generate_gemini_summary, "Test summary", id="summary"),
+        pytest.param(
+            ai_service.generate_gemini_summary,
+            {"sections": [
+                {"topic": "Planning", "points": ["Start with the deadline.", "  Set\nweekly goals."]},
+                {"topic": "Active reading", "points": ["Explain each idea in your own words."]},
+            ]},
+            id="summary",
+        ),
         pytest.param(
             ai_service.generate_gemini_quiz,
             [
@@ -56,20 +63,26 @@ def test_gemini_generation_covers_long_document(monkeypatch, generate, gemini_re
         "END_TRIGGER"
     )
     prompts = []
-    response_text = (
-        gemini_result if isinstance(gemini_result, str) else json.dumps(gemini_result)
-    )
-
-    def fake_generate_content(model, contents):
+    def fake_generate_content(model, contents, config=None):
         prompts.append(contents)
-        return SimpleNamespace(text=response_text)
+        if generate is ai_service.generate_gemini_summary:
+            assert config.response_mime_type == "application/json"
+            assert config.response_schema is not None
+        return SimpleNamespace(text=json.dumps(gemini_result))
 
     fake_client = SimpleNamespace(
         models=SimpleNamespace(generate_content=fake_generate_content)
     )
     monkeypatch.setattr(ai_service, "get_gemini_client", lambda: fake_client)
 
-    assert generate(document_text) == gemini_result
+    result = generate(document_text)
+    if generate is ai_service.generate_gemini_summary:
+        assert result == (
+            "### Planning\n- Start with the deadline.\n- Set weekly goals.\n\n"
+            "### Active reading\n- Explain each idea in your own words."
+        )
+    else:
+        assert result == gemini_result
 
     assert len(prompts) == 1
     sent_text = prompts[0].split("\nStudy material:\n", 1)[1].removesuffix("\n")
@@ -83,3 +96,18 @@ def test_study_context_preserves_text_at_character_limit():
     document_text = " Study material\n" * 750
 
     assert ai_service._select_study_context(document_text) == document_text
+
+
+@pytest.mark.parametrize("sections", [
+    [],
+    [{"topic": "Planning", "points": [" "]}],
+    [{"topic": "Planning", "points": ["One tip."] * 4}],
+    [{"topic": "Planning", "points": ["One tip."]}] * 5,
+])
+def test_summary_rejects_empty_or_oversized_notes(monkeypatch, sections):
+    response = SimpleNamespace(text=json.dumps({"sections": sections}))
+    client = SimpleNamespace(models=SimpleNamespace(generate_content=lambda **_: response))
+    monkeypatch.setattr(ai_service, "get_gemini_client", lambda: client)
+
+    with pytest.raises(ValueError):
+        ai_service.generate_gemini_summary("Set weekly goals.")
